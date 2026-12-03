@@ -1,0 +1,90 @@
+name: build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            name: linux
+          - os: macos-14
+            name: macos
+          - os: windows-2022
+            name: windows
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build libasound2-dev libxrandr-dev libxinerama-dev \
+            libxcursor-dev libgl1-mesa-dev libfreetype-dev libfontconfig1-dev xvfb
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install numpy matplotlib
+
+      - name: Configure
+        run: |
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            cmake -S . -B build
+          else
+            cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          fi
+
+      - name: Build
+        run: cmake --build build --config Release --parallel
+
+      - name: DSP measurements (published behaviour of the vintage unit)
+        run: |
+          MEASURE=$(find build -type f \( -name lumen_measure -o -name lumen_measure.exe \) | head -1)
+          mkdir -p build/meas
+          "$MEASURE" build/meas
+          python tests/run_tests.py build/meas
+
+      - name: Host test (loads the built plugins like a DAW)
+        run: |
+          A="$PWD/build/LumenLeveler_artefacts/Release"
+          HOST=$(find build -type f \( -name lumen_host_test -o -name lumen_host_test.exe \) -path "*artefacts*" | head -1)
+          case "$RUNNER_OS" in
+            Linux)
+              xvfb-run -a "$HOST" "$A/VST3/Lumen Leveler.vst3"
+              LV2_PATH="$A/LV2" xvfb-run -a "$HOST" "https://lumenaudio.example/plugins/lumen-leveler" ;;
+            macOS)
+              "$HOST" "$A/VST3/Lumen Leveler.vst3" ;;
+            Windows)
+              "$HOST" "$A/VST3/Lumen Leveler.vst3" ;;
+          esac
+
+      - name: Apple auval (Logic / GarageBand compatibility)
+        if: runner.os == 'macOS'
+        run: |
+          mkdir -p ~/Library/Audio/Plug-Ins/Components
+          cp -R "build/LumenLeveler_artefacts/Release/AU/Lumen Leveler.component" ~/Library/Audio/Plug-Ins/Components/
+          killall -9 AudioComponentRegistrar || true
+          auval -v aufx Lml2 Lmna
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LumenLeveler-${{ matrix.name }}
+          path: |
+            build/LumenLeveler_artefacts/Release/VST3
+            build/LumenLeveler_artefacts/Release/AU
+            build/LumenLeveler_artefacts/Release/CLAP
+            build/LumenLeveler_artefacts/Release/LV2
+            build/LumenLeveler_artefacts/Release/Standalone
+            build/meas/*.png
+          if-no-files-found: ignore
