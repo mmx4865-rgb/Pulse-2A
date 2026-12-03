@@ -237,40 +237,63 @@ void BatToggle::paint (Graphics& g)
     g.setColour (Colour (0xff1c1b19));
     g.fillEllipse (Rectangle<float> (s * 0.2f, s * 0.2f).withCentre (c));
 
-    // the bat: tapered chrome lever with a ball tip, thrown up (on) or down (off)
+    // The bat stands out of the panel at an angle, thrown up (on) or down (off).
+    // Seen from the front it is foreshortened: a short lever that widens
+    // towards the viewer, a large ball tip, and a shadow that falls away from it.
     const float dir = on ? -1.0f : 1.0f;
-    const float len = s * 1.0f;
+    const float len = s * 0.6f;                       // projected length
     const Point<float> tip { c.x, c.y + dir * len };
+    const float w0 = s * 0.12f, w1 = s * 0.2f, ball = s * 0.27f;
 
-    Path lever;
-    const float w0 = s * 0.11f, w1 = s * 0.19f;
-    lever.startNewSubPath (c.x - w0, c.y);
-    lever.lineTo (tip.x - w1, tip.y);
-    lever.lineTo (tip.x + w1, tip.y);
-    lever.lineTo (c.x + w0, c.y);
-    lever.closeSubPath();
-    const float ball = s * 0.2f;
-    lever.addEllipse (Rectangle<float> (ball * 2, ball * 2).withCentre (tip));
-
-    // shadow cast on the panel (light from upper left)
-    for (int i = 1; i <= 3; ++i)
+    auto leverPath = [&] (Point<float> from, Point<float> to, float wa, float wb, float rb)
     {
-        g.setColour (Colours::black.withAlpha (0.12f));
-        g.fillPath (lever, AffineTransform::translation (s * 0.06f * (float) i, s * (on ? 0.03f : 0.09f) * (float) i));
+        Path p;
+        p.startNewSubPath (from.x - wa, from.y);
+        p.lineTo (to.x - wb, to.y);
+        p.lineTo (to.x + wb, to.y);
+        p.lineTo (from.x + wa, from.y);
+        p.closeSubPath();
+        p.addEllipse (Rectangle<float> (rb * 2, rb * 2).withCentre (to));
+        return p;
+    };
+
+    // soft shadow on the panel, thrown down-right by light from the upper left;
+    // it starts at the bushing and lands well away from the raised tip
+    const Point<float> shadowTip = c.translated (s * 0.42f, on ? s * 0.08f : s * 0.62f);
+    for (int i = 0; i < 9; ++i)
+    {
+        const float grow = s * 0.022f * (float) i;
+        g.setColour (Colours::black.withAlpha (0.035f));
+        g.fillPath (leverPath (c, shadowTip, w0 + grow, w1 * 0.9f + grow, ball * 0.85f + grow));
     }
 
-    ColourGradient metal (Colour (0xff6e6a63), tip.x - w1, 0, Colour (0xff6e6a63), tip.x + w1, 0, false);
-    metal.addColour (0.3, Colour (0xffffffff));
-    metal.addColour (0.5, Colour (0xffbdb9b0));
-    metal.addColour (0.75, Colour (0xff8c8880));
+    // collar where the lever leaves the bushing
+    g.setColour (Colour (0xff2a2926));
+    g.fillEllipse (Rectangle<float> (w0 * 2.8f, w0 * 2.0f).withCentre (c));
+
+    // chrome lever: cylinder shading across, darker near the bushing
+    auto lever = leverPath (c, tip, w0, w1, 0.0f);
+    ColourGradient metal (Colour (0xff5f5b55), tip.x - w1, 0, Colour (0xff5f5b55), tip.x + w1, 0, false);
+    metal.addColour (0.28, Colour (0xffffffff));
+    metal.addColour (0.48, Colour (0xffc9c5bc));
+    metal.addColour (0.78, Colour (0xff86827a));
     g.setGradientFill (metal);
     g.fillPath (lever);
+    ColourGradient depth (Colours::black.withAlpha (0.45f), c.x, c.y, Colours::transparentBlack, tip.x, tip.y, false);
+    g.setGradientFill (depth);
+    g.fillPath (lever);
 
-    ColourGradient ballShine (Colours::white, tip.x - ball * 0.4f, tip.y - ball * 0.4f, Colour (0xff7b776f), tip.x + ball, tip.y + ball, true);
+    // ball tip, nearest to the viewer: biggest and brightest
+    g.setColour (Colours::black.withAlpha (0.25f));
+    g.fillEllipse (Rectangle<float> (ball * 2.1f, ball * 2.1f).withCentre (tip.translated (ball * 0.12f, ball * 0.18f)));
+    ColourGradient ballShine (Colours::white, tip.x - ball * 0.35f, tip.y - ball * 0.4f, Colour (0xff6d6962), tip.x + ball * 0.9f, tip.y + ball * 0.9f, true);
+    ballShine.addColour (0.35, Colour (0xffe4e1da));
     g.setGradientFill (ballShine);
     g.fillEllipse (Rectangle<float> (ball * 2, ball * 2).withCentre (tip));
+    g.setColour (Colours::white.withAlpha (0.9f));
+    g.fillEllipse (Rectangle<float> (ball * 0.55f, ball * 0.4f).withCentre (tip.translated (-ball * 0.38f, -ball * 0.42f)));
     g.setColour (Colour (0xff4e4b45));
-    g.drawEllipse (Rectangle<float> (ball * 2, ball * 2).withCentre (tip), s * 0.015f);
+    g.drawEllipse (Rectangle<float> (ball * 2, ball * 2).withCentre (tip), s * 0.014f);
 }
 
 // ============================================================================ pilot lamp
