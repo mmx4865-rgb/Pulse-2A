@@ -104,6 +104,10 @@ if(PULSE_BUILD_TESTS)
         juce::juce_audio_processors
         juce::juce_gui_basics
         juce::juce_recommended_config_flags)
+    if(APPLE)
+        # AU hosting shows a plugin's generic view, which lives in CoreAudioKit
+        target_link_libraries(pulse_host_test PRIVATE "-framework CoreAudioKit")
+    endif()
 endif()
 
 # Direct processor test (no plugin wrapper): host behaviour outside the plugin-format contracts.
