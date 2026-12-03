@@ -32,19 +32,43 @@ static void sine (AudioBuffer<float>& b, int channels, double& phase, float amp 
     }
 }
 
-static void setParam (LumenLevelerProcessor& p, const char* id, float normalised)
+static void setParam (Pulse2AProcessor& p, const char* id, float normalised)
 {
     p.apvts.getParameter (id)->setValueNotifyingHost (normalised);
 }
 
-int main()
+static void snapshots (const File& dir)
+{
+    Pulse2AProcessor p;
+    p.prepareToPlay (48000.0, 512);
+    std::unique_ptr<AudioProcessorEditor> ed (p.createEditor());
+    ed->setSize (2000, 770);
+    auto save = [&] (const String& name)
+    {
+        auto img = ed->createComponentSnapshot (ed->getLocalBounds(), true, 1.0f);
+        auto f = dir.getChildFile (name);
+        f.deleteFile();
+        FileOutputStream out (f);
+        PNGImageFormat().writeImageToStream (img, out);
+        std::printf ("  snapshot: %s\n", f.getFullPathName().toRawUTF8());
+    };
+    save ("editor_front.png");
+    for (auto* c : ed->getChildren())
+        if (auto* b = dynamic_cast<TextButton*> (c))
+            if (b->getButtonText().startsWith ("REAR") && b->onClick) b->onClick();
+    save ("editor_rear.png");
+    expect (ed->getWidth() == 2000 && ed->getHeight() == 770, "editor resizes with fixed aspect ratio");
+}
+
+int main (int argc, char** argv)
 {
     ScopedJuceInitialiser_GUI gui;
+    if (argc > 2 && String (argv[1]) == "--snapshots") { snapshots (File (argv[2])); return failures ? 1 : 0; }
     std::setvbuf (stdout, nullptr, _IONBF, 0);
     std::puts ("== processor (direct calls)");
 
     {
-        LumenLevelerProcessor p;
+        Pulse2AProcessor p;
         p.prepareToPlay (48000.0, 256);
         setParam (p, ParamIDs::peakReduction, 0.7f);
         AudioBuffer<float> b (2, 4096); MidiBuffer m; double ph = 0; bool ok = true;
@@ -55,10 +79,10 @@ int main()
         expect (true, "empty block");
 
         // compare with the same audio cut into the announced size: identical result
-        LumenLevelerProcessor q;
+        Pulse2AProcessor q;
         q.prepareToPlay (48000.0, 256);
         setParam (q, ParamIDs::peakReduction, 0.7f);
-        LumenLevelerProcessor r;
+        Pulse2AProcessor r;
         r.prepareToPlay (48000.0, 256);
         setParam (r, ParamIDs::peakReduction, 0.7f);
         AudioBuffer<float> big (2, 4096), small (2, 4096); double p1 = 0, p2 = 0;
@@ -78,7 +102,7 @@ int main()
     }
 
     {
-        LumenLevelerProcessor p;
+        Pulse2AProcessor p;
         bool ok = true; MidiBuffer m; double ph = 0;
         for (double sr : { 44100.0, 96000.0, 22050.0, 384000.0, 48000.0 })
         {
@@ -90,7 +114,7 @@ int main()
     }
 
     {
-        LumenLevelerProcessor p;
+        Pulse2AProcessor p;
         AudioProcessor::BusesLayout layout;
         layout.inputBuses.add (AudioChannelSet::mono());
         layout.outputBuses.add (AudioChannelSet::stereo());
@@ -113,7 +137,7 @@ int main()
 
     {
         // bypass switched on in the middle of playback: no jump, aligned with latency
-        LumenLevelerProcessor p;
+        Pulse2AProcessor p;
         p.prepareToPlay (48000.0, 128);
         const int L = p.getLatencySamples();
         setParam (p, ParamIDs::peakReduction, 0.8f);

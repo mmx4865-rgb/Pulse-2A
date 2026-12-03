@@ -1,266 +1,630 @@
 #include "PluginEditor.h"
 
-namespace colours
+using namespace juce;
+
+namespace palette
 {
-    const juce::Colour panel    { 0xff2b2d30 };
-    const juce::Colour panelHi  { 0xff3a3d41 };
-    const juce::Colour ink      { 0xffe8e2d4 };
-    const juce::Colour inkDim   { 0xff9c978c };
-    const juce::Colour accent   { 0xffd9a441 };   // warm amber
-    const juce::Colour meterBg  { 0xfff3e9cf };
-    const juce::Colour needle   { 0xff1d1d1d };
-    const juce::Colour red      { 0xffb8322a };
+    const Colour panel      { 0xffebe6da };
+    const Colour panelDark  { 0xffd9d3c4 };
+    const Colour frame      { 0xff1e1d1b };
+    const Colour ink        { 0xff4a4640 };
+    const Colour inkLight   { 0xff7d776d };
+    const Colour red        { 0xffb3261e };
+    const Colour meterFace  { 0xfff6ecd0 };
+    const Colour needle     { 0xff151515 };
+    const Colour scaleRed   { 0xffa8231b };
+}
+
+namespace
+{
+    constexpr float pi = MathConstants<float>::pi;
+
+    String utf8 (const char* s) { return String (CharPointer_UTF8 (s)); }
+
+    void spacedText (Graphics& g, const String& text, Rectangle<float> r, float height,
+                     float kerning, Colour c, Justification j, bool bold = false)
+    {
+        g.setColour (c);
+        g.setFont (FontOptions (height, bold ? Font::bold : Font::plain).withKerningFactor (kerning));
+        g.drawText (text, r, j, false);
+    }
+
+    // Slotted chrome screw head.
+    void drawScrew (Graphics& g, Point<float> c, float r, float slotAngle)
+    {
+        g.setColour (Colours::black.withAlpha (0.25f));
+        g.fillEllipse (Rectangle<float> (r * 2.2f, r * 2.2f).withCentre (c.translated (r * 0.15f, r * 0.2f)));
+        ColourGradient body (Colour (0xfff2f0ea), c.x - r, c.y - r, Colour (0xff8f8b83), c.x + r, c.y + r, false);
+        g.setGradientFill (body);
+        g.fillEllipse (Rectangle<float> (r * 2, r * 2).withCentre (c));
+        g.setColour (Colour (0xff6c6860));
+        g.drawEllipse (Rectangle<float> (r * 2, r * 2).withCentre (c), r * 0.12f);
+        const auto d = Point<float> (std::cos (slotAngle), std::sin (slotAngle)) * (r * 0.75f);
+        g.setColour (Colour (0xff4b4842));
+        g.drawLine ({ c - d, c + d }, r * 0.28f);
+        g.setColour (Colours::white.withAlpha (0.6f));
+        g.drawLine ({ (c - d).translated (0, r * 0.12f), (c + d).translated (0, r * 0.12f) }, r * 0.08f);
+    }
+
+    void drawRivet (Graphics& g, Point<float> c, float r)
+    {
+        g.setColour (Colours::black.withAlpha (0.22f));
+        g.fillEllipse (Rectangle<float> (r * 2.1f, r * 2.1f).withCentre (c.translated (r * 0.15f, r * 0.25f)));
+        ColourGradient dome (Colour (0xfffbfaf6), c.x - r * 0.4f, c.y - r * 0.5f, Colour (0xff9e998f), c.x + r, c.y + r, true);
+        g.setGradientFill (dome);
+        g.fillEllipse (Rectangle<float> (r * 2, r * 2).withCentre (c));
+    }
+
+    // VU scale is not linear in dB: position follows the voltage, as on a real VU face.
+    float vuToAngle (float vu, float minA, float maxA)
+    {
+        const float v = jlimit (-20.0f, 3.0f, vu);
+        const float p = std::pow (10.0f, v / 20.0f);
+        const float pMin = std::pow (10.0f, -1.0f), pMax = std::pow (10.0f, 3.0f / 20.0f);
+        return minA + (maxA - minA) * (p - pMin) / (pMax - pMin);
+    }
 }
 
 // ============================================================================ look and feel
-LumenLookAndFeel::LumenLookAndFeel()
+Pulse2ALookAndFeel::Pulse2ALookAndFeel()
 {
-    setColour (juce::ComboBox::backgroundColourId, colours::panelHi);
-    setColour (juce::ComboBox::textColourId, colours::ink);
-    setColour (juce::ComboBox::outlineColourId, colours::inkDim.withAlpha (0.4f));
-    setColour (juce::ComboBox::arrowColourId, colours::ink);
-    setColour (juce::PopupMenu::backgroundColourId, colours::panelHi);
-    setColour (juce::PopupMenu::textColourId, colours::ink);
-    setColour (juce::Label::textColourId, colours::ink);
-    setColour (juce::Slider::textBoxTextColourId, colours::inkDim);
-    setColour (juce::Slider::textBoxOutlineColourId, juce::Colours::transparentBlack);
+    setColour (Label::textColourId, palette::ink);
+    setColour (Label::backgroundColourId, Colour (0xfff8f5ee));
+    setColour (Label::outlineColourId, Colour (0xff9a958c));
+    setColour (Label::textWhenEditingColourId, palette::ink);
+    setColour (TextEditor::backgroundColourId, Colour (0xfff8f5ee));
+    setColour (TextEditor::textColourId, palette::ink);
+    setColour (TextEditor::highlightColourId, palette::red.withAlpha (0.25f));
+    setColour (TextButton::buttonColourId, Colours::transparentBlack);
+    setColour (TextButton::buttonOnColourId, Colours::transparentBlack);
+    setColour (TextButton::textColourOffId, palette::inkLight);
+    setColour (TextButton::textColourOnId, palette::ink);
+    setColour (ComboBox::outlineColourId, Colours::transparentBlack);
 }
 
-void LumenLookAndFeel::drawRotarySlider (juce::Graphics& g, int x, int y, int w, int h, float pos,
-                                         float startAngle, float endAngle, juce::Slider&)
+Font Pulse2ALookAndFeel::getLabelFont (Label& l)
 {
-    using namespace juce;
-    const auto bounds = Rectangle<float> ((float) x, (float) y, (float) w, (float) h).reduced (4.0f);
-    const float radius = jmin (bounds.getWidth(), bounds.getHeight()) * 0.5f;
-    const auto centre = bounds.getCentre();
-    const float knobR = radius * 0.72f;
+    return Font (FontOptions (Font::getDefaultMonospacedFontName(), (float) l.getHeight() * 0.72f, Font::plain));
+}
 
-    // scale: 11 ticks with 0..100 numbers on the big knobs
-    g.setColour (colours::inkDim);
-    const bool big = radius > 50.0f;
-    for (int i = 0; i <= 10; ++i)
+void Pulse2ALookAndFeel::drawRotarySlider (Graphics& g, int x, int y, int w, int h, float pos,
+                                           float startAngle, float endAngle, Slider& s)
+{
+    const auto area = Rectangle<float> ((float) x, (float) y, (float) w, (float) h);
+    const float angle = startAngle + pos * (endAngle - startAngle);
+    if (s.getProperties()["chickenHead"])
+        drawChickenHead (g, area, angle);
+    else
+        drawBigKnob (g, area, angle, startAngle, endAngle, ! s.getProperties()["noNumbers"]);
+}
+
+void Pulse2ALookAndFeel::drawBigKnob (Graphics& g, Rectangle<float> area, float angle,
+                                      float startAngle, float endAngle, bool withNumbers)
+{
+    const auto c = area.getCentre();
+    const float half = jmin (area.getWidth(), area.getHeight()) * 0.5f;
+    const float rk = half * (withNumbers ? 0.6f : 0.66f);
+
+    // engraved scale: 50 steps, majors every 10
+    for (int i = 0; i <= 50; ++i)
     {
-        const float a = startAngle + (endAngle - startAngle) * (float) i / 10.0f;
-        const auto p1 = centre.getPointOnCircumference (knobR + 4.0f, a);
-        const auto p2 = centre.getPointOnCircumference (knobR + (i % 5 == 0 ? 11.0f : 8.0f), a);
-        g.drawLine ({ p1, p2 }, i % 5 == 0 ? 1.6f : 1.0f);
-        if (big && i % 2 == 0)
+        const float a = startAngle + (endAngle - startAngle) * (float) i / 50.0f;
+        const bool major = i % 5 == 0;
+        const float r1 = rk * 1.1f, r2 = rk * (major ? 1.3f : 1.22f);
+        g.setColour (palette::ink.withAlpha (major ? 0.95f : 0.7f));
+        g.drawLine ({ c.getPointOnCircumference (r1, a), c.getPointOnCircumference (r2, a) }, rk * (major ? 0.035f : 0.022f));
+        if (withNumbers && i % 10 == 0)
         {
-            const auto t = centre.getPointOnCircumference (radius - 4.0f, a);
-            g.setFont (FontOptions (11.0f));
-            g.drawText (String (i * 10), Rectangle<float> (24, 14).withCentre (t), Justification::centred);
+            const auto t = c.getPointOnCircumference (rk * 1.5f, a);
+            spacedText (g, String (i * 2), Rectangle<float> (rk * 0.6f, rk * 0.3f).withCentre (t), rk * 0.27f, 0.05f,
+                        palette::ink, Justification::centred);
         }
     }
 
-    // knob body
-    ColourGradient body (Colour (0xff4a4a4a), centre.x, centre.y - knobR, Colour (0xff121212), centre.x, centre.y + knobR, false);
-    g.setGradientFill (body);
-    g.fillEllipse (Rectangle<float> (knobR * 2, knobR * 2).withCentre (centre));
-    g.setColour (Colours::black.withAlpha (0.6f));
-    g.drawEllipse (Rectangle<float> (knobR * 2, knobR * 2).withCentre (centre), 1.5f);
-    g.setColour (Colour (0xff2a2a2a));
-    g.fillEllipse (Rectangle<float> (knobR * 1.4f, knobR * 1.4f).withCentre (centre));
-
-    // pointer
-    const float a = startAngle + pos * (endAngle - startAngle);
-    g.setColour (colours::ink);
-    g.drawLine ({ centre.getPointOnCircumference (knobR * 0.35f, a), centre.getPointOnCircumference (knobR * 0.92f, a) }, big ? 3.0f : 2.0f);
+    // bakelite chicken-head, the same family as the meter selector
+    drawChickenBody (g, c, rk * 1.05f, angle, 0.52f);
 }
 
-void LumenLookAndFeel::drawToggleButton (juce::Graphics& g, juce::ToggleButton& b, bool, bool)
+void Pulse2ALookAndFeel::drawChickenHead (Graphics& g, Rectangle<float> area, float angle)
 {
-    using namespace juce;
-    auto r = b.getLocalBounds().toFloat().reduced (2.0f);
-    auto sw = r.removeFromLeft (44.0f).withSizeKeepingCentre (40.0f, 20.0f);
-    g.setColour (colours::panelHi.darker (0.4f));
-    g.fillRoundedRectangle (sw, 10.0f);
-    const bool on = b.getToggleState();
-    g.setColour (on ? colours::accent : colours::inkDim);
-    g.fillEllipse (Rectangle<float> (16.0f, 16.0f).withCentre ({ on ? sw.getRight() - 10.0f : sw.getX() + 10.0f, sw.getCentreY() }));
-    g.setColour (colours::ink);
-    g.setFont (FontOptions (12.5f, Font::bold));
-    g.drawText (b.getButtonText(), r.withTrimmedLeft (6.0f), Justification::centredLeft);
+    const auto c = area.getCentre();
+    const float r = jmin (area.getWidth(), area.getHeight()) * 0.5f * 0.9f;
+
+    // engraved dial plate with three detent marks
+    g.setColour (palette::ink.withAlpha (0.05f));
+    g.fillEllipse (Rectangle<float> (r * 2.0f, r * 2.0f).withCentre (c));
+    g.setColour (palette::ink.withAlpha (0.45f));
+    g.drawEllipse (Rectangle<float> (r * 2.0f, r * 2.0f).withCentre (c), r * 0.03f);
+    for (float a : { -0.87f, 0.0f, 0.87f })
+        g.drawLine ({ c.getPointOnCircumference (r * 0.86f, a), c.getPointOnCircumference (r * 1.0f, a) }, r * 0.06f);
+
+    drawChickenBody (g, c, r, angle);
 }
 
-// ============================================================================ meter
+void Pulse2ALookAndFeel::drawChickenBody (Graphics& g, Point<float> c, float r, float angle, float skirtRatio)
+{
+    const auto t = AffineTransform::rotation (angle).translated (c);
+
+    // round bakelite skirt
+    const float rs = r * skirtRatio;
+    g.setColour (Colours::black.withAlpha (0.3f));
+    g.fillEllipse (Rectangle<float> (rs * 2.1f, rs * 2.1f).withCentre (c.translated (r * 0.06f, r * 0.1f)));
+    ColourGradient skirt (Colour (0xff3a3835), c.x - rs * 0.5f, c.y - rs * 0.6f, Colour (0xff080808), c.x + rs, c.y + rs, true);
+    g.setGradientFill (skirt);
+    g.fillEllipse (Rectangle<float> (rs * 2, rs * 2).withCentre (c));
+    for (int i = 0; i < 36; ++i)
+    {
+        const float a = (float) i * 2.0f * pi / 36.0f;
+        g.setColour (Colours::white.withAlpha (0.06f));
+        g.drawLine ({ c.getPointOnCircumference (rs * 0.86f, a), c.getPointOnCircumference (rs * 0.99f, a) }, r * 0.02f);
+    }
+
+    // the "chicken head": long tapered pointer with a rounded tail, on top of the skirt
+    Path p;
+    p.startNewSubPath (0.0f, -r * 0.95f);
+    p.cubicTo (r * 0.1f, -r * 0.6f, r * 0.24f, -r * 0.2f, r * 0.24f, r * 0.12f);
+    p.cubicTo (r * 0.24f, r * 0.42f, r * 0.12f, r * 0.55f, 0.0f, r * 0.55f);
+    p.cubicTo (-r * 0.12f, r * 0.55f, -r * 0.24f, r * 0.42f, -r * 0.24f, r * 0.12f);
+    p.cubicTo (-r * 0.24f, -r * 0.2f, -r * 0.1f, -r * 0.6f, 0.0f, -r * 0.95f);
+    p.closeSubPath();
+
+    g.setColour (Colours::black.withAlpha (0.35f));
+    g.fillPath (p, t.translated (r * 0.07f, r * 0.12f));
+    ColourGradient bakelite (Colour (0xff6a6660), c.x - r * 0.3f, c.y - r * 0.4f, Colour (0xff060606), c.x + r * 0.4f, c.y + r * 0.5f, true);
+    g.setGradientFill (bakelite);
+    g.fillPath (p, t);
+    // ridge highlight along the spine
+    g.setColour (Colours::white.withAlpha (0.12f));
+    g.strokePath (p, PathStrokeType (r * 0.025f), t);
+
+    // white inlay line along the long end
+    g.setColour (Colour (0xfff2ead6));
+    g.drawLine ({ c.getPointOnCircumference (r * 0.25f, angle), c.getPointOnCircumference (r * 0.84f, angle) }, r * 0.06f);
+
+    // nickel set-screw in the hub
+    drawScrew (g, c, r * 0.1f, angle);
+}
+
+// ============================================================================ bat-handle toggle
+void BatToggle::mouseDown (const MouseEvent&)
+{
+    on = ! on;
+    repaint();
+    if (onToggle) onToggle (on);
+}
+
+void BatToggle::paint (Graphics& g)
+{
+    const auto b = getLocalBounds().toFloat();
+    const auto c = b.getCentre();
+    const float s = jmin (b.getWidth(), b.getHeight()) * 0.5f * 0.84f;
+
+    // knurled washer
+    const float rw = s * 0.62f;
+    g.setColour (Colours::black.withAlpha (0.25f));
+    g.fillEllipse (Rectangle<float> (rw * 2.1f, rw * 2.1f).withCentre (c.translated (s * 0.04f, s * 0.07f)));
+    ColourGradient washer (Colour (0xfff4f2ec), c.x - rw, c.y - rw, Colour (0xff86827a), c.x + rw, c.y + rw, false);
+    g.setGradientFill (washer);
+    g.fillEllipse (Rectangle<float> (rw * 2, rw * 2).withCentre (c));
+    for (int i = 0; i < 48; ++i)
+    {
+        const float a = (float) i * 2.0f * pi / 48.0f;
+        g.setColour (Colours::black.withAlpha (0.18f));
+        g.drawLine ({ c.getPointOnCircumference (rw * 0.9f, a), c.getPointOnCircumference (rw, a) }, s * 0.015f);
+    }
+
+    // hex nut with lit facets
+    Path hex;
+    hex.addPolygon (c, 6, s * 0.44f, pi / 6.0f);
+    ColourGradient nut (Colour (0xffe8e6e0), c.x - s * 0.4f, c.y - s * 0.4f, Colour (0xff6f6b64), c.x + s * 0.4f, c.y + s * 0.4f, false);
+    g.setGradientFill (nut);
+    g.fillPath (hex);
+    for (int i = 0; i < 6; ++i)
+    {
+        const float a = pi / 6.0f + (float) i * pi / 3.0f;
+        g.setColour (Colours::black.withAlpha (0.08f + 0.05f * (float) (i % 3)));
+        Path facet;
+        facet.addTriangle (c, c.getPointOnCircumference (s * 0.44f, a), c.getPointOnCircumference (s * 0.44f, a + pi / 3.0f));
+        g.fillPath (facet);
+    }
+    g.setColour (Colour (0xff55524c));
+    g.strokePath (hex, PathStrokeType (s * 0.02f));
+
+    // threaded bushing
+    ColourGradient bush (Colour (0xffd8d5cd), c.x - s * 0.2f, c.y - s * 0.2f, Colour (0xff5a5751), c.x + s * 0.2f, c.y + s * 0.2f, false);
+    g.setGradientFill (bush);
+    g.fillEllipse (Rectangle<float> (s * 0.46f, s * 0.46f).withCentre (c));
+    g.setColour (Colour (0xff1c1b19));
+    g.fillEllipse (Rectangle<float> (s * 0.2f, s * 0.2f).withCentre (c));
+
+    // the bat: tapered chrome lever with a ball tip, thrown up (on) or down (off)
+    const float dir = on ? -1.0f : 1.0f;
+    const float len = s * 1.0f;
+    const Point<float> tip { c.x, c.y + dir * len };
+
+    Path lever;
+    const float w0 = s * 0.11f, w1 = s * 0.19f;
+    lever.startNewSubPath (c.x - w0, c.y);
+    lever.lineTo (tip.x - w1, tip.y);
+    lever.lineTo (tip.x + w1, tip.y);
+    lever.lineTo (c.x + w0, c.y);
+    lever.closeSubPath();
+    const float ball = s * 0.2f;
+    lever.addEllipse (Rectangle<float> (ball * 2, ball * 2).withCentre (tip));
+
+    // shadow cast on the panel (light from upper left)
+    for (int i = 1; i <= 3; ++i)
+    {
+        g.setColour (Colours::black.withAlpha (0.12f));
+        g.fillPath (lever, AffineTransform::translation (s * 0.06f * (float) i, s * (on ? 0.03f : 0.09f) * (float) i));
+    }
+
+    ColourGradient metal (Colour (0xff6e6a63), tip.x - w1, 0, Colour (0xff6e6a63), tip.x + w1, 0, false);
+    metal.addColour (0.3, Colour (0xffffffff));
+    metal.addColour (0.5, Colour (0xffbdb9b0));
+    metal.addColour (0.75, Colour (0xff8c8880));
+    g.setGradientFill (metal);
+    g.fillPath (lever);
+
+    ColourGradient ballShine (Colours::white, tip.x - ball * 0.4f, tip.y - ball * 0.4f, Colour (0xff7b776f), tip.x + ball, tip.y + ball, true);
+    g.setGradientFill (ballShine);
+    g.fillEllipse (Rectangle<float> (ball * 2, ball * 2).withCentre (tip));
+    g.setColour (Colour (0xff4e4b45));
+    g.drawEllipse (Rectangle<float> (ball * 2, ball * 2).withCentre (tip), s * 0.015f);
+}
+
+// ============================================================================ pilot lamp
+void PilotLamp::paint (Graphics& g)
+{
+    const auto b = getLocalBounds().toFloat();
+    const auto c = b.getCentre();
+    const float r = jmin (b.getWidth(), b.getHeight()) * 0.5f;
+
+    if (lit)
+    {
+        ColourGradient glow (Colour (0xff6dff7a).withAlpha (0.45f), c.x, c.y, Colours::transparentBlack, c.x + r, c.y, true);
+        g.setGradientFill (glow);
+        g.fillEllipse (b);
+    }
+    // chrome bezel
+    const float rb = r * 0.62f;
+    ColourGradient bezel (Colour (0xfff5f3ee), c.x - rb, c.y - rb, Colour (0xff77736b), c.x + rb, c.y + rb, false);
+    g.setGradientFill (bezel);
+    g.fillEllipse (Rectangle<float> (rb * 2, rb * 2).withCentre (c));
+    // faceted glass jewel
+    const float rj = rb * 0.72f;
+    ColourGradient glass (lit ? Colour (0xffc9ffcf) : Colour (0xff3c5a40), c.x - rj * 0.3f, c.y - rj * 0.4f,
+                          lit ? Colour (0xff119a2b) : Colour (0xff0d2512), c.x + rj, c.y + rj, true);
+    g.setGradientFill (glass);
+    g.fillEllipse (Rectangle<float> (rj * 2, rj * 2).withCentre (c));
+    g.setColour (Colours::white.withAlpha (lit ? 0.25f : 0.1f));
+    for (int i = 0; i < 6; ++i)
+        g.drawLine ({ c, c.getPointOnCircumference (rj, (float) i * pi / 3.0f) }, rj * 0.06f);
+    g.setColour (Colours::white.withAlpha (0.8f));
+    g.fillEllipse (Rectangle<float> (rj * 0.5f, rj * 0.35f).withCentre (c.translated (-rj * 0.35f, -rj * 0.4f)));
+}
+
+// ============================================================================ VU meter
 void VuMeter::tick (float dt)
 {
-    // VU: ~300 ms to 99 % -> one-pole with tau ~65 ms
-    const float coeff = 1.0f - std::exp (-dt / 0.065f);
+    const float coeff = 1.0f - std::exp (-dt / 0.065f);   // VU: ~300 ms to 99 %
+    const float before = needle;
     needle += (target - needle) * coeff;
-    repaint();
+    if (std::abs (needle - before) > 0.002f) repaint();
 }
 
-void VuMeter::paint (juce::Graphics& g)
+void VuMeter::paint (Graphics& g)
 {
-    using namespace juce;
-    auto r = getLocalBounds().toFloat();
-    g.setColour (Colour (0xff17181a));
-    g.fillRoundedRectangle (r, 8.0f);
-    auto face = r.reduced (8.0f);
-    ColourGradient light (colours::meterBg, face.getCentreX(), face.getY(), colours::meterBg.darker (0.12f), face.getCentreX(), face.getBottom(), false);
+    const auto b = getLocalBounds().toFloat();
+    const float u = b.getWidth() / 239.0f;   // design units
+
+    // bezel
+    g.setColour (Colours::black.withAlpha (0.3f));
+    g.fillRoundedRectangle (b.translated (2 * u, 3 * u).reduced (u), 4 * u);
+    ColourGradient bezel (Colour (0xff4a4842), b.getX(), b.getY(), Colour (0xff1a1917), b.getX(), b.getBottom(), false);
+    g.setGradientFill (bezel);
+    g.fillRoundedRectangle (b.reduced (u), 4 * u);
+    g.setColour (Colour (0xff6a675f));
+    g.drawRoundedRectangle (b.reduced (2 * u), 3.5f * u, u);
+
+    auto face = b.reduced (10 * u, 9 * u);
+    ColourGradient light (Colour (0xfffdf6df), face.getCentreX(), face.getY() + face.getHeight() * 0.45f,
+                          Colour (0xffe6d8b2), face.getX(), face.getBottom(), true);
     g.setGradientFill (light);
-    g.fillRoundedRectangle (face, 5.0f);
+    g.fillRect (face);
+    // inner shadow under the bezel lip
+    ColourGradient lip (Colours::black.withAlpha (0.28f), face.getX(), face.getY(), Colours::transparentBlack, face.getX(), face.getY() + 10 * u, false);
+    g.setGradientFill (lip);
+    g.fillRect (face.withHeight (10 * u));
 
-    const float minA = -0.78f, maxA = 0.78f;        // radians from vertical
-    // fit the scale (labels included) inside the face
-    const float radius = jmin (face.getHeight() * 1.1f, (face.getWidth() * 0.5f - 18.0f) / std::sin (maxA) / 0.99f);
-    const Point<float> pivot { face.getCentreX(), face.getY() + 16.0f + radius * 0.99f };
-    auto vuToAngle = [&] (float vu) {
-        // VU scale is not linear in dB: use the 'percent of 0 VU' voltage law, as real VU faces do
-        const float v = jlimit (-20.0f, 3.0f, vu);
-        const float pct = std::pow (10.0f, v / 20.0f);                 // 0 VU == 1
-        const float pMin = std::pow (10.0f, -20.0f / 20.0f), pMax = std::pow (10.0f, 3.0f / 20.0f);
-        return minA + (maxA - minA) * (pct - pMin) / (pMax - pMin);
-    };
-
-    // scale arc
-    for (float vu : { -20.f, -10.f, -7.f, -5.f, -3.f, -2.f, -1.f, 0.f, 1.f, 2.f, 3.f })
+    for (auto p : { b.getTopLeft().translated (6 * u, 6 * u), b.getTopRight().translated (-6 * u, 6 * u),
+                    b.getBottomLeft().translated (6 * u, -6 * u), b.getBottomRight().translated (-6 * u, -6 * u) })
     {
-        const float a = vuToAngle (vu);
-        const bool red = vu > 0.0f;
-        g.setColour (red ? colours::red : colours::needle);
-        g.drawLine ({ pivot.getPointOnCircumference (radius * 0.86f, a), pivot.getPointOnCircumference (radius * 0.93f, a) }, 1.4f);
-        g.setFont (FontOptions (10.5f, red ? Font::bold : Font::plain));
-        const auto t = pivot.getPointOnCircumference (radius * 0.99f, a);
-        g.drawText (vu > 0 ? "+" + String ((int) vu) : String ((int) vu), Rectangle<float> (26, 12).withCentre (t), Justification::centred);
+        ColourGradient dome (Colour (0xfff6f4ef), p.x - 2 * u, p.y - 2 * u, Colour (0xff8a867e), p.x + 3 * u, p.y + 3 * u, true);
+        g.setGradientFill (dome);
+        g.fillEllipse (Rectangle<float> (7 * u, 7 * u).withCentre (p));
     }
-    Path arc;
-    arc.addCentredArc (pivot.x, pivot.y, radius * 0.86f, radius * 0.86f, 0.0f, minA, vuToAngle (0.0f), true);
-    g.setColour (colours::needle);
-    g.strokePath (arc, PathStrokeType (1.4f));
-    Path redArc;
-    redArc.addCentredArc (pivot.x, pivot.y, radius * 0.86f, radius * 0.86f, 0.0f, vuToAngle (0.0f), maxA, true);
-    g.setColour (colours::red);
-    g.strokePath (redArc, PathStrokeType (3.0f));
 
-    g.setColour (colours::needle.withAlpha (0.75f));
-    g.setFont (FontOptions (13.0f, Font::bold));
-    g.drawText ("VU", face.withTrimmedTop (face.getHeight() * 0.48f).withHeight (16.0f), Justification::centred);
-    g.setFont (FontOptions (10.0f));
-    g.drawText (caption, face.withTrimmedTop (face.getHeight() * 0.66f).withHeight (14.0f), Justification::centred);
-
-    // needle
     g.saveState();
     g.reduceClipRegion (face.toNearestInt());
-    const float a = vuToAngle (needle);
-    g.setColour (colours::needle);
-    g.drawLine ({ pivot.getPointOnCircumference (radius * 0.25f, a), pivot.getPointOnCircumference (radius * 0.95f, a) }, 1.6f);
+
+    const Point<float> pivot { face.getCentreX(), face.getBottom() - 9 * u };
+    const float radius = 92 * u;
+    const float minA = -0.82f, maxA = 0.82f;
+
+    // scale
+    Path arc;
+    arc.addCentredArc (pivot.x, pivot.y, radius, radius, 0.0f, minA, vuToAngle (0.0f, minA, maxA), true);
+    g.setColour (palette::needle);
+    g.strokePath (arc, PathStrokeType (0.9f * u));
+    Path red;
+    red.addCentredArc (pivot.x, pivot.y, radius + 1.6f * u, radius + 1.6f * u, 0.0f, vuToAngle (0.0f, minA, maxA), maxA, true);
+    g.setColour (palette::scaleRed);
+    g.strokePath (red, PathStrokeType (3.2f * u));
+
+    for (int v = -20; v <= 3; ++v)
+    {
+        const bool labelled = v == -20 || v == -10 || v == -7 || v == -5 || v >= -3;
+        if (v < -10 && ! labelled && v % 2 != 0) continue;
+        const float vu = (float) v;
+        const float a = vuToAngle (vu, minA, maxA);
+        g.setColour (vu > 0 ? palette::scaleRed : palette::needle);
+        g.drawLine ({ pivot.getPointOnCircumference (radius, a), pivot.getPointOnCircumference (radius + (labelled ? 7.0f : 4.0f) * u, a) },
+                    (labelled ? 1.0f : 0.6f) * u);
+        if (labelled)
+        {
+            const auto t = pivot.getPointOnCircumference (radius + 14 * u, a);
+            spacedText (g, vu > 0 ? "+" + String ((int) vu) : String ((int) vu), Rectangle<float> (20 * u, 9 * u).withCentre (t),
+                        7.2f * u, 0.0f, vu > 0 ? palette::scaleRed : palette::needle, Justification::centred);
+        }
+    }
+
+    spacedText (g, "VU", Rectangle<float> (40 * u, 14 * u).withCentre ({ pivot.x, pivot.y - 48 * u }), 12 * u, 0.15f,
+                palette::needle.withAlpha (0.85f), Justification::centred);
+    spacedText (g, caption, Rectangle<float> (140 * u, 8 * u).withCentre ({ pivot.x, pivot.y - 28 * u }), 5.0f * u, 0.25f,
+                palette::needle.withAlpha (0.6f), Justification::centred);
+    spacedText (g, "PULSE-2A", Rectangle<float> (90 * u, 8 * u).withCentre ({ pivot.x, pivot.y - 14 * u }), 5.2f * u, 0.4f,
+                palette::needle.withAlpha (0.55f), Justification::centred);
+
+    // needle with a soft shadow
+    const float a = vuToAngle (needle, minA, maxA);
+    g.setColour (Colours::black.withAlpha (0.15f));
+    g.drawLine ({ pivot.translated (2 * u, 2 * u), pivot.getPointOnCircumference (radius + 6 * u, a).translated (2 * u, 2 * u) }, 1.2f * u);
+    g.setColour (palette::needle);
+    g.drawLine ({ pivot, pivot.getPointOnCircumference (radius + 6 * u, a) }, 1.1f * u);
+    g.fillEllipse (Rectangle<float> (7 * u, 7 * u).withCentre (pivot));
+
+    // glass reflection
+    ColourGradient glass (Colours::white.withAlpha (0.16f), face.getX(), face.getY(), Colours::transparentWhite, face.getCentreX(), face.getCentreY(), false);
+    g.setGradientFill (glass);
+    Path refl;
+    refl.addTriangle (face.getTopLeft(), face.getTopRight().translated (-face.getWidth() * 0.35f, 0), face.getBottomLeft().translated (0, -face.getHeight() * 0.3f));
+    g.fillPath (refl);
     g.restoreState();
 }
 
 // ============================================================================ editor
-LumenLevelerEditor::LumenLevelerEditor (LumenLevelerProcessor& p)
+Pulse2AEditor::Pulse2AEditor (Pulse2AProcessor& p)
     : AudioProcessorEditor (&p), proc (p)
 {
     setLookAndFeel (&lnf);
 
-    auto setupKnob = [this] (juce::Slider& s, juce::Label& l, const juce::String& text, bool big)
+    auto setupKnob = [this] (Slider& s)
     {
-        s.setSliderStyle (juce::Slider::RotaryHorizontalVerticalDrag);
-        s.setRotaryParameters (juce::MathConstants<float>::pi * 1.25f, juce::MathConstants<float>::pi * 2.75f, true);
-        s.setTextBoxStyle (juce::Slider::TextBoxBelow, false, big ? 120 : 70, 18);
-        s.setDoubleClickReturnValue (true, s.getValue());
+        s.setSliderStyle (Slider::RotaryHorizontalVerticalDrag);
+        s.setRotaryParameters (pi * 1.25f, pi * 2.75f, true);
+        s.setTextBoxStyle (Slider::NoTextBox, false, 0, 0);
+        s.setMouseDragSensitivity (300);
         addAndMakeVisible (s);
-        l.setText (text, juce::dontSendNotification);
-        l.setJustificationType (juce::Justification::centred);
-        l.setFont (juce::FontOptions (big ? 15.0f : 12.0f, juce::Font::bold));
+    };
+    setupKnob (gainKnob);
+    setupKnob (peakKnob);
+    setupKnob (emphasisKnob);
+
+    meterKnob.setSliderStyle (Slider::RotaryHorizontalVerticalDrag);
+    meterKnob.setRotaryParameters (2.0f * pi - 0.87f, 2.0f * pi + 0.87f, true);
+    meterKnob.setTextBoxStyle (Slider::NoTextBox, false, 0, 0);
+    meterKnob.setMouseDragSensitivity (80);
+    meterKnob.getProperties().set ("chickenHead", true);
+    addAndMakeVisible (meterKnob);
+
+    auto setupValue = [this] (Label& l, Slider& s)
+    {
+        l.setJustificationType (Justification::centred);
+        l.setEditable (false, true);
+        l.onTextChange = [&l, &s] { s.setValue (l.getText().getDoubleValue(), sendNotificationSync); };
+        s.onValueChange = [&l, &s] { l.setText (String (s.getValue(), 0), dontSendNotification); };
         addAndMakeVisible (l);
     };
-    setupKnob (gainKnob, gainLabel, "GAIN", true);
-    setupKnob (peakKnob, peakLabel, "PEAK REDUCTION", true);
-    setupKnob (emphasisKnob, emphasisLabel, "HF EMPHASIS", false);
+    setupValue (gainValue, gainKnob);
+    setupValue (peakValue, peakKnob);
 
     addAndMakeVisible (limitSwitch);
-    addAndMakeVisible (linkSwitch);
-    meterBox.addItemList ({ "Gain Reduction", "Output +4", "Output +10" }, 1);
-    addAndMakeVisible (meterBox);
+    addAndMakeVisible (powerSwitch);
+    addChildComponent (linkSwitch);
+    addAndMakeVisible (lamp);
     addAndMakeVisible (meter);
+
+    for (auto* b : { &rearButton, &frontButton })
+    {
+        b->setColour (TextButton::textColourOffId, palette::inkLight);
+        b->setMouseCursor (MouseCursor::PointingHandCursor);
+        addChildComponent (b);
+    }
+    rearButton.setVisible (true);
+    rearButton.onClick = [this] { setRearPanel (true); };
+    frontButton.onClick = [this] { setRearPanel (false); };
 
     auto& s = proc.apvts;
     gainAtt  = std::make_unique<SliderAttachment> (s, ParamIDs::gain, gainKnob);
     peakAtt  = std::make_unique<SliderAttachment> (s, ParamIDs::peakReduction, peakKnob);
     emphAtt  = std::make_unique<SliderAttachment> (s, ParamIDs::emphasis, emphasisKnob);
-    limitAtt = std::make_unique<ButtonAttachment> (s, ParamIDs::limit, limitSwitch);
-    linkAtt  = std::make_unique<ButtonAttachment> (s, ParamIDs::stereoLink, linkSwitch);
-    meterAtt = std::make_unique<ComboAttachment> (s, ParamIDs::meterMode, meterBox);
+    meterAtt = std::make_unique<SliderAttachment> (s, ParamIDs::meterMode, meterKnob);
 
-    // double-click resets to the defaults rather than to the value at open time
+    auto bindToggle = [&s] (BatToggle& t, const char* id, bool inverted)
+    {
+        auto att = std::make_unique<ParameterAttachment> (*s.getParameter (id),
+            [&t, inverted] (float v) { t.setOn ((v > 0.5f) != inverted); });
+        auto* raw = att.get();
+        t.onToggle = [raw, inverted] (bool on) { raw->setValueAsCompleteGesture ((on != inverted) ? 1.0f : 0.0f); };
+        att->sendInitialUpdate();
+        return att;
+    };
+    limitAtt = bindToggle (limitSwitch, ParamIDs::limit, false);
+    powerAtt = bindToggle (powerSwitch, ParamIDs::bypass, true);   // up = ON = not bypassed
+    linkAtt  = bindToggle (linkSwitch, ParamIDs::stereoLink, false);
+
+    gainValue.setText (String (gainKnob.getValue(), 0), dontSendNotification);
+    peakValue.setText (String (peakKnob.getValue(), 0), dontSendNotification);
+
+    // double-click a knob: back to its default
     gainKnob.setDoubleClickReturnValue (true, 50.0);
     peakKnob.setDoubleClickReturnValue (true, 0.0);
     emphasisKnob.setDoubleClickReturnValue (true, 0.0);
 
-    setSize (760, 380);
+    setRearPanel (false);
+    setResizable (true, true);
+    setResizeLimits (650, 250, 2000, 770);
+    if (auto* c = getConstrainer()) c->setFixedAspectRatio (designW / designH);
+    setSize (1000, 385);
     startTimerHz (30);
 }
 
-LumenLevelerEditor::~LumenLevelerEditor()
+Pulse2AEditor::~Pulse2AEditor()
 {
     setLookAndFeel (nullptr);
 }
 
-void LumenLevelerEditor::paint (juce::Graphics& g)
+Rectangle<int> Pulse2AEditor::scaled (float x, float y, float w, float h) const
 {
-    using namespace juce;
-    auto r = getLocalBounds().toFloat();
-    ColourGradient bg (colours::panelHi, 0, 0, colours::panel, 0, r.getBottom(), false);
-    g.setGradientFill (bg);
-    g.fillAll();
-
-    // brushed lines
-    g.setColour (Colours::white.withAlpha (0.018f));
-    for (int yy = 0; yy < getHeight(); yy += 3) g.drawHorizontalLine (yy, 0.0f, r.getRight());
-
-    // header
-    g.setColour (colours::ink);
-    g.setFont (FontOptions (24.0f, Font::bold));
-    g.drawText ("LUMEN  LEVELER", 24, 14, 400, 30, Justification::centredLeft);
-    g.setColour (colours::accent);
-    g.setFont (FontOptions (11.5f));
-    g.drawText ("OPTICAL TUBE LEVELING AMPLIFIER", 26, 42, 400, 16, Justification::centredLeft);
-
-    // rack ears
-    g.setColour (Colours::black.withAlpha (0.35f));
-    for (auto x : { 10.0f, r.getRight() - 22.0f })
-        for (auto y : { 14.0f, r.getBottom() - 26.0f })
-            g.fillEllipse (x, y, 12, 12);
-
-    // lower strip
-    g.setColour (Colours::black.withAlpha (0.25f));
-    g.fillRoundedRectangle (16.0f, r.getBottom() - 92.0f, r.getWidth() - 32.0f, 76.0f, 6.0f);
+    const float s = (float) getWidth() / designW;
+    return Rectangle<float> (x * s, y * s, w * s, h * s).toNearestInt();
 }
 
-void LumenLevelerEditor::resized()
+void Pulse2AEditor::setRearPanel (bool rear)
 {
-    auto r = getLocalBounds().reduced (24, 0);
-    r.removeFromTop (64);
-    auto lower = r.removeFromBottom (100).reduced (12, 16);
-    auto main = r;
-
-    const int side = (int) (main.getWidth() * 0.29f);
-    auto left  = main.removeFromLeft (side);
-    auto right = main.removeFromRight (side);
-    gainLabel.setBounds (left.removeFromTop (22));
-    gainKnob.setBounds (left.reduced (6));
-    peakLabel.setBounds (right.removeFromTop (22));
-    peakKnob.setBounds (right.reduced (6));
-
-    auto centre = main.reduced (6, 4);
-    meterBox.setBounds (centre.removeFromBottom (26).withSizeKeepingCentre (160, 24));
-    centre.removeFromBottom (8);
-    meter.setBounds (centre.withSizeKeepingCentre (centre.getWidth(), juce::jmin (centre.getHeight(), 170)));
-
-    limitSwitch.setBounds (lower.removeFromLeft (170).withSizeKeepingCentre (170, 28));
-    linkSwitch.setBounds (lower.removeFromRight (190).withSizeKeepingCentre (190, 28));
-    auto emph = lower.withSizeKeepingCentre (220, lower.getHeight() + 10);
-    emphasisLabel.setBounds (emph.removeFromLeft (100));
-    emphasisKnob.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
-    emphasisKnob.setBounds (emph.withSizeKeepingCentre (70, 70));
+    showRear = rear;
+    for (Component* c : { (Component*) &gainKnob, (Component*) &peakKnob, (Component*) &meterKnob, (Component*) &gainValue,
+                          (Component*) &peakValue, (Component*) &limitSwitch, (Component*) &powerSwitch, (Component*) &lamp,
+                          (Component*) &meter, (Component*) &rearButton })
+        c->setVisible (! rear);
+    for (Component* c : { (Component*) &emphasisKnob, (Component*) &linkSwitch, (Component*) &frontButton })
+        c->setVisible (rear);
+    renderBackground();
+    repaint();
 }
 
-void LumenLevelerEditor::timerCallback()
+void Pulse2AEditor::resized()
 {
-    const int mode = meterBox.getSelectedItemIndex();
+    gainKnob.setBounds (scaled (185, 120, 154, 154));
+    peakKnob.setBounds (scaled (645, 120, 154, 154));
+    gainValue.setBounds (scaled (250, 269, 25, 13));
+    peakValue.setBounds (scaled (709, 269, 25, 13));
+    meter.setBounds (scaled (390, 117, 239, 156));
+    meterKnob.setBounds (scaled (870, 70, 66, 66));
+    lamp.setBounds (scaled (937, 31, 16, 16));
+    limitSwitch.setBounds (scaled (38, 278, 64, 64));
+    powerSwitch.setBounds (scaled (904, 278, 64, 64));
+    rearButton.setBounds (scaled (840, 357, 80, 12));
+    frontButton.setBounds (scaled (840, 357, 80, 12));
+
+    emphasisKnob.setBounds (scaled (330, 140, 140, 140));
+    linkSwitch.setBounds (scaled (620, 186, 60, 56));
+
+    for (auto* b : { &rearButton, &frontButton })
+        b->setButtonText (b == &rearButton ? "REAR PANEL  >" : "<  FRONT PANEL");
+
+    renderBackground();
+}
+
+void Pulse2AEditor::renderBackground()
+{
+    if (getWidth() <= 0 || getHeight() <= 0) return;
+    const float scale = Desktop::getInstance().getDisplays().getPrimaryDisplay() != nullptr
+                          ? (float) Desktop::getInstance().getDisplays().getPrimaryDisplay()->scale : 1.0f;
+    background = Image (Image::RGB, jmax (1, roundToInt ((float) getWidth() * scale)), jmax (1, roundToInt ((float) getHeight() * scale)), true);
+    Graphics g (background);
+    g.addTransform (AffineTransform::scale ((float) background.getWidth() / designW));
+
+    // outer frame and brushed cream panel
+    g.setColour (palette::frame);
+    g.fillRect (0.0f, 0.0f, designW, designH);
+    const Rectangle<float> panel (3.0f, 3.0f, designW - 6.0f, designH - 6.0f);
+    ColourGradient base (palette::panel.brighter (0.03f), 0, panel.getY(), palette::panelDark, 0, panel.getBottom(), false);
+    g.setGradientFill (base);
+    g.fillRoundedRectangle (panel, 4.0f);
+    Random rng (142);
+    for (float x = panel.getX(); x < panel.getRight(); x += 0.7f)
+    {
+        g.setColour ((rng.nextBool() ? Colours::white : Colour (0xff6b5a3a)).withAlpha (rng.nextFloat() * 0.018f));
+        g.drawVerticalLine ((int) x, panel.getY(), panel.getBottom());
+    }
+    g.setColour (palette::ink.withAlpha (0.25f));
+    g.drawRoundedRectangle (Rectangle<float> (15.0f, 12.0f, designW - 30.0f, 359.0f), 2.0f, 0.8f);
+
+    for (auto p : { Point<float> (24, 23), Point<float> (975, 23), Point<float> (24, 361), Point<float> (975, 361) })
+        drawScrew (g, p, 7.0f, 0.9f);
+    for (int i = 0; i < 10; ++i)
+        drawRivet (g, { 57.0f + 98.0f * (float) i, 373.0f }, 4.2f);
+
+    if (showRear) drawRear (g); else drawFront (g);
+}
+
+void Pulse2AEditor::drawFront (Graphics& g)
+{
+    // logo
+    g.setColour (palette::red);
+    g.setFont (FontOptions (38.0f, Font::bold).withKerningFactor (0.06f));
+    g.drawText ("PULSE", Rectangle<float> (46, 26, 200, 40), Justification::centredLeft);
+    const float pulseW = GlyphArrangement::getStringWidth (g.getCurrentFont(), "PULSE");
+    g.setFont (FontOptions (38.0f, Font::plain).withKerningFactor (0.02f));
+    g.drawText ("-2A", Rectangle<float> (46 + pulseW + 2, 26, 120, 40), Justification::centredLeft);
+    g.setColour (palette::red.withAlpha (0.85f));
+    g.fillRect (47.0f, 67.0f, 127.0f, 0.9f);
+    spacedText (g, "ENGINEERING CO.", { 47, 70, 200, 10 }, 7.5f, 0.55f, palette::red, Justification::centredLeft);
+    spacedText (g, utf8 ("LEVELING AMPLIFIER  \xc2\xb7  MODEL PULSE-2A"), { 47, 86, 400, 11 }, 8.5f, 0.38f, palette::ink, Justification::centredLeft);
+
+    spacedText (g, utf8 ("\xe2\x97\x86  CLASSIC"), { 420, 27, 160, 12 }, 9.5f, 0.45f, palette::ink, Justification::centred);
+    spacedText (g, "SERIES", { 420, 40, 160, 10 }, 7.5f, 0.55f, palette::inkLight, Justification::centred);
+
+    spacedText (g, "GAIN", { 202, 252, 120, 12 }, 8.5f, 0.45f, palette::ink, Justification::centred);
+    spacedText (g, "PEAK REDUCTION", { 642, 252, 160, 12 }, 8.5f, 0.45f, palette::ink, Justification::centred);
+
+    spacedText (g, "GAIN REDUCTION", { 843, 46, 120, 9 }, 6.0f, 0.4f, palette::ink, Justification::centred);
+    spacedText (g, "OUTPUT +10     +4", { 843, 56, 120, 9 }, 6.0f, 0.4f, palette::ink, Justification::centred);
+
+    spacedText (g, "LIMIT", { 30, 266, 80, 10 }, 7.0f, 0.5f, palette::ink, Justification::centred);
+    spacedText (g, "COMPRESS", { 20, 344, 100, 10 }, 7.0f, 0.5f, palette::ink, Justification::centred);
+    spacedText (g, "ON", { 896, 266, 80, 10 }, 7.0f, 0.5f, palette::ink, Justification::centred);
+    spacedText (g, "POWER", { 886, 344, 100, 10 }, 7.0f, 0.5f, palette::ink, Justification::centred);
+
+    spacedText (g, utf8 ("PULSE AUDIO  \xc2\xb7  SERIAL 0142"), { 350, 358, 300, 10 }, 6.5f, 0.5f, palette::inkLight, Justification::centred);
+}
+
+void Pulse2AEditor::drawRear (Graphics& g)
+{
+    spacedText (g, utf8 ("PULSE-2A  \xc2\xb7  REAR PANEL"), { 47, 30, 400, 14 }, 11.0f, 0.4f, palette::red, Justification::centredLeft, true);
+    spacedText (g, "SERVICE ADJUSTMENTS", { 47, 48, 400, 10 }, 7.5f, 0.5f, palette::ink, Justification::centredLeft);
+
+    spacedText (g, "HF EMPHASIS  (R37)", { 300, 118, 200, 12 }, 8.0f, 0.4f, palette::ink, Justification::centred);
+    spacedText (g, utf8 ("MORE SENSITIVE TO HIGHS  \xe2\x86\x92"), { 300, 282, 200, 10 }, 6.0f, 0.3f, palette::inkLight, Justification::centred);
+
+    spacedText (g, "STEREO LINK", { 590, 146, 120, 10 }, 7.5f, 0.45f, palette::ink, Justification::centred);
+    spacedText (g, "LINKED", { 590, 160, 120, 10 }, 6.5f, 0.45f, palette::inkLight, Justification::centred);
+    spacedText (g, "DUAL MONO", { 590, 245, 120, 10 }, 6.5f, 0.45f, palette::inkLight, Justification::centred);
+
+    spacedText (g, utf8 ("PULSE AUDIO  \xc2\xb7  SERIAL 0142"), { 350, 358, 300, 10 }, 6.5f, 0.5f, palette::inkLight, Justification::centred);
+}
+
+void Pulse2AEditor::paint (Graphics& g)
+{
+    if (background.isValid())
+        g.drawImage (background, getLocalBounds().toFloat());
+}
+
+void Pulse2AEditor::timerCallback()
+{
+    const int mode = roundToInt (meterKnob.getValue());
     if (mode <= 0)
     {
         meter.setCaption ("GAIN REDUCTION");
@@ -268,10 +632,10 @@ void LumenLevelerEditor::timerCallback()
     }
     else
     {
-        const float ref = mode == 1 ? 4.0f : 10.0f;
-        meter.setCaption (mode == 1 ? "OUTPUT  0 VU = +4 dBu" : "OUTPUT  0 VU = +10 dBu");
-        const float dBu = proc.outputRmsDbfs.load() + opto::Constants::dBFSToDBu;
-        meter.setValueVu (dBu - ref);
+        const float ref = mode == 1 ? 10.0f : 4.0f;
+        meter.setCaption (mode == 1 ? "OUTPUT  0 VU = +10 dBu" : "OUTPUT  0 VU = +4 dBu");
+        meter.setValueVu (proc.outputRmsDbfs.load() + opto::Constants::dBFSToDBu - ref);
     }
     meter.tick (1.0f / 30.0f);
+    lamp.setLit (powerSwitch.isOn());
 }

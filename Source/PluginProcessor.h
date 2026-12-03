@@ -16,11 +16,11 @@ namespace ParamIDs
     inline constexpr auto bypass        = "bypass";
 }
 
-class LumenLevelerProcessor : public juce::AudioProcessor
+class Pulse2AProcessor : public juce::AudioProcessor
 {
 public:
-    LumenLevelerProcessor();
-    ~LumenLevelerProcessor() override = default;
+    Pulse2AProcessor();
+    ~Pulse2AProcessor() override = default;
 
     void prepareToPlay (double sampleRate, int samplesPerBlock) override;
     void releaseResources() override {}
@@ -77,5 +77,5 @@ private:
     int dryPos = 0;
     juce::LinearSmoothedValue<float> bypassMix;
 
-    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (LumenLevelerProcessor)
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (Pulse2AProcessor)
 };

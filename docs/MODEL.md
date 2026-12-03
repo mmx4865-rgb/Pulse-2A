@@ -1,6 +1,6 @@
 # 모델 설명: 무엇이 근거이고 무엇이 가정인가
 
-Lumen Leveler는 1960년대 진공관·광학식 레벨링 앰프(빈티지 원본)의 **회로 순서**를 그대로 따라 만든 모델입니다.
+Pulse-2A는 1960년대 진공관·광학식 레벨링 앰프(빈티지 원본)의 **회로 순서**를 그대로 따라 만든 모델입니다.
 복각판·클론의 소리는 기준에서 제외했고, 빈티지 원본에 대한 공개 자료만 목표치로 썼습니다.
 그 밖의 값은 가정이며, 코드(`Source/dsp/OptoLeveler.h`의 `Constants`)에 `published` / `tuned` / `assumed`로 표시되어 있습니다.
 
@@ -61,11 +61,13 @@ Lumen Leveler는 1960년대 진공관·광학식 레벨링 앰프(빈티지 원�
 
 ## 이름에 대해
 
-"LA-2A"와 "Teletronix"는 Universal Audio의 상표입니다. 그래서 제품 이름과 외관은 독자적으로 만들었습니다.
+"LA-2A"와 "Teletronix"는 Universal Audio의 상표입니다. 이 플러그인의 이름(Pulse-2A)과 패널 디자인은 프로젝트 소유자가 정한 것이며, 원본 장비의 상표나 로고를 쓰지 않습니다.
 
 ## 그래프
 
-![UI](images/ui.png)
+![앞면](images/ui.png)
+
+![뒷면 (HF Emphasis, Stereo Link)](images/ui_rear.png)
 
 ![정적 압축 곡선](images/static.png)
 

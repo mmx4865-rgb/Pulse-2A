@@ -1,11 +1,11 @@
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
 
-LumenLevelerProcessor::LumenLevelerProcessor()
+Pulse2AProcessor::Pulse2AProcessor()
     : AudioProcessor (BusesProperties()
                           .withInput  ("Input",  juce::AudioChannelSet::stereo(), true)
                           .withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
-      apvts (*this, nullptr, "LumenLeveler", createLayout())
+      apvts (*this, nullptr, "Pulse2A", createLayout())
 {
     pPeak     = apvts.getRawParameterValue (ParamIDs::peakReduction);
     pGain     = apvts.getRawParameterValue (ParamIDs::gain);
@@ -15,7 +15,7 @@ LumenLevelerProcessor::LumenLevelerProcessor()
     pBypass   = apvts.getRawParameterValue (ParamIDs::bypass);
 }
 
-juce::AudioProcessorValueTreeState::ParameterLayout LumenLevelerProcessor::createLayout()
+juce::AudioProcessorValueTreeState::ParameterLayout Pulse2AProcessor::createLayout()
 {
     using namespace juce;
     AudioProcessorValueTreeState::ParameterLayout layout;
@@ -50,12 +50,12 @@ juce::AudioProcessorValueTreeState::ParameterLayout LumenLevelerProcessor::creat
         ParameterID { ParamIDs::bypass, 1 }, "Bypass", false));
 
     layout.add (std::make_unique<AudioParameterChoice> (
-        ParameterID { ParamIDs::meterMode, 1 }, "Meter", StringArray { "Gain Reduction", "+4", "+10" }, 0));
+        ParameterID { ParamIDs::meterMode, 1 }, "Meter", StringArray { "Gain Reduction", "+10", "+4" }, 0));
 
     return layout;
 }
 
-bool LumenLevelerProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
+bool Pulse2AProcessor::isBusesLayoutSupported (const BusesLayout& layouts) const
 {
     const auto in  = layouts.getMainInputChannelSet();
     const auto out = layouts.getMainOutputChannelSet();
@@ -66,7 +66,7 @@ bool LumenLevelerProcessor::isBusesLayoutSupported (const BusesLayout& layouts) 
     return in == out || (in == mono && out == stereo);
 }
 
-void LumenLevelerProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
+void Pulse2AProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
     // Always prepared for two channels: hosts may change the layout between
     // prepareToPlay and processBlock, and the buffer decides what is processed.
@@ -93,7 +93,7 @@ void LumenLevelerProcessor::prepareToPlay (double sampleRate, int samplesPerBloc
     bypassMix.setCurrentAndTargetValue (pBypass->load() > 0.5f ? 1.0f : 0.0f);
 }
 
-void LumenLevelerProcessor::delayDry (juce::AudioBuffer<float>& buffer, int start, int n)
+void Pulse2AProcessor::delayDry (juce::AudioBuffer<float>& buffer, int start, int n)
 {
     const int len = dryDelay.getNumSamples();
     if (len == 0) return;   // not prepared yet: pass through
@@ -114,7 +114,7 @@ void LumenLevelerProcessor::delayDry (juce::AudioBuffer<float>& buffer, int star
     dryPos = (dryPos + n) % len;
 }
 
-void LumenLevelerProcessor::prepareInputs (juce::AudioBuffer<float>& buffer)
+void Pulse2AProcessor::prepareInputs (juce::AudioBuffer<float>& buffer)
 {
     const int numIn = getTotalNumInputChannels();
     const int numOut = getTotalNumOutputChannels();
@@ -125,7 +125,7 @@ void LumenLevelerProcessor::prepareInputs (juce::AudioBuffer<float>& buffer)
             buffer.clear (c, 0, buffer.getNumSamples());
 }
 
-void LumenLevelerProcessor::processBlockBypassed (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
+void Pulse2AProcessor::processBlockBypassed (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
 {
     // Hosts that bypass without our parameter: pass audio, keep the latency.
     prepareInputs (buffer);
@@ -133,7 +133,7 @@ void LumenLevelerProcessor::processBlockBypassed (juce::AudioBuffer<float>& buff
         delayDry (buffer, start, juce::jmin (maxBlock, buffer.getNumSamples() - start));
 }
 
-void LumenLevelerProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
+void Pulse2AProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
 {
     juce::ScopedNoDenormals noDenormals;
     const int numSamples = buffer.getNumSamples();
@@ -193,30 +193,30 @@ void LumenLevelerProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce
     outputRmsDbfs.store (juce::Decibels::gainToDecibels (rms, -100.0f));
 }
 
-void LumenLevelerProcessor::getStateInformation (juce::MemoryBlock& destData)
+void Pulse2AProcessor::getStateInformation (juce::MemoryBlock& destData)
 {
     if (auto xml = apvts.copyState().createXml())
         copyXmlToBinary (*xml, destData);
 }
 
-void LumenLevelerProcessor::setStateInformation (const void* data, int sizeInBytes)
+void Pulse2AProcessor::setStateInformation (const void* data, int sizeInBytes)
 {
     if (auto xml = getXmlFromBinary (data, sizeInBytes))
         if (xml->hasTagName (apvts.state.getType()))
             apvts.replaceState (juce::ValueTree::fromXml (*xml));
 }
 
-juce::AudioProcessorParameter* LumenLevelerProcessor::getBypassParameter() const
+juce::AudioProcessorParameter* Pulse2AProcessor::getBypassParameter() const
 {
     return apvts.getParameter (ParamIDs::bypass);
 }
 
-juce::AudioProcessorEditor* LumenLevelerProcessor::createEditor()
+juce::AudioProcessorEditor* Pulse2AProcessor::createEditor()
 {
-    return new LumenLevelerEditor (*this);
+    return new Pulse2AEditor (*this);
 }
 
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()
 {
-    return new LumenLevelerProcessor();
+    return new Pulse2AProcessor();
 }

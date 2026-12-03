@@ -3,7 +3,7 @@
 // stereo, automation, state save/restore, latency, NaN/denormal safety, and
 // opening the editor (a snapshot is written to a PNG for review).
 //
-// Usage: lumen_host_test <plugin file or LV2 URI> [...] --snapshot out.png
+// Usage: pulse_host_test <plugin file or LV2 URI> [...] --snapshot out.png
 // LV2 plugins are identified by URI; put the bundle's folder in LV2_PATH.
 
 #include <juce_audio_processors/juce_audio_processors.h>

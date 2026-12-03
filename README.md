@@ -1,4 +1,4 @@
-# Lumen Leveler
+# Pulse-2A
 
 빈티지 진공관·광학식 레벨링 앰프(1960년대 원본)의 회로 순서를 따라 만든 컴프레서/리미터 플러그인입니다.
 모델의 근거와 가정은 [docs/MODEL.md](docs/MODEL.md)에 정리되어 있습니다.
@@ -62,7 +62,7 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --config Release
 ```
 
-결과물은 `build/LumenLeveler_artefacts/Release/` 아래 포맷별 폴더에 생깁니다. 이것을 각 OS의 플러그인 폴더에 복사하면 됩니다.
+결과물은 `build/Pulse2A_artefacts/Release/` 아래 포맷별 폴더에 생깁니다. 이것을 각 OS의 플러그인 폴더에 복사하면 됩니다.
 
 - Windows: VST3 → `C:\Program Files\Common Files\VST3`, CLAP → `C:\Program Files\Common Files\CLAP`
 - macOS: VST3 → `~/Library/Audio/Plug-Ins/VST3`, AU → `~/Library/Audio/Plug-Ins/Components`, CLAP → `~/Library/Audio/Plug-Ins/CLAP`
@@ -73,7 +73,7 @@ GitHub에 올리면 `.github/workflows/build.yml`이 Windows, macOS, Linux에서
 ### Pro Tools (AAX)
 
 AAX는 Avid의 개발자 프로그램에 가입해 AAX SDK를 받아야 빌드할 수 있습니다.
-SDK 경로를 `-DLUMEN_AAX_SDK_PATH=/path/to/aax-sdk`로 넘기면 AAX도 함께 빌드됩니다.
+SDK 경로를 `-DPULSE_AAX_SDK_PATH=/path/to/aax-sdk`로 넘기면 AAX도 함께 빌드됩니다.
 Pro Tools 정식판에서 로드하려면 PACE(iLok) 서명도 필요합니다.
 
 ### 배포 시 서명
@@ -84,11 +84,11 @@ Pro Tools 정식판에서 로드하려면 PACE(iLok) 서명도 필요합니다.
 ## 테스트
 
 ```bash
-cmake --build build --target lumen_measure
+cmake --build build --target pulse_measure
 ```
 
 ```bash
-mkdir -p build/meas && build/lumen_measure build/meas && python3 tests/run_tests.py build/meas
+mkdir -p build/meas && build/pulse_measure build/meas && python3 tests/run_tests.py build/meas
 ```
 
 - `tests/measure.cpp` + `tests/run_tests.py`: 어택, 릴리즈, 레이시오, THD, 주파수 응답을 측정하고, 원본의 공개 수치와 비교한 뒤 그래프(`build/meas/*.png`)를 그립니다.

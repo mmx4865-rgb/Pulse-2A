@@ -1,3 +1,4 @@
 build/
+build_cfg.log
 .DS_Store
 *.user

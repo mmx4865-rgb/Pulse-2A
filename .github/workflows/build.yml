@@ -50,46 +50,46 @@ jobs:
 
       - name: DSP measurements (published behaviour of the vintage unit)
         run: |
-          MEASURE=$(find build -type f \( -name lumen_measure -o -name lumen_measure.exe \) | head -1)
+          MEASURE=$(find build -type f \( -name pulse_measure -o -name pulse_measure.exe \) | head -1)
           mkdir -p build/meas
           "$MEASURE" build/meas
           python tests/run_tests.py build/meas
 
       - name: Processor test (host behaviour outside the format contracts)
         run: |
-          PT=$(find build -type f \( -name lumen_processor_test -o -name lumen_processor_test.exe \) -path "*artefacts*" | head -1)
+          PT=$(find build -type f \( -name pulse_processor_test -o -name pulse_processor_test.exe \) -path "*artefacts*" | head -1)
           if [ "$RUNNER_OS" = "Linux" ]; then xvfb-run -a "$PT"; else "$PT"; fi
 
       - name: Host test (loads the built plugins like a DAW)
         run: |
-          A="$PWD/build/LumenLeveler_artefacts/Release"
-          HOST=$(find build -type f \( -name lumen_host_test -o -name lumen_host_test.exe \) -path "*artefacts*" | head -1)
+          A="$PWD/build/Pulse2A_artefacts/Release"
+          HOST=$(find build -type f \( -name pulse_host_test -o -name pulse_host_test.exe \) -path "*artefacts*" | head -1)
           case "$RUNNER_OS" in
             Linux)
-              xvfb-run -a "$HOST" "$A/VST3/Lumen Leveler.vst3"
-              LV2_PATH="$A/LV2" xvfb-run -a "$HOST" "https://lumenaudio.example/plugins/lumen-leveler" ;;
+              xvfb-run -a "$HOST" "$A/VST3/Pulse-2A.vst3"
+              LV2_PATH="$A/LV2" xvfb-run -a "$HOST" "https://pulse-audio.example/plugins/pulse-2a" ;;
             macOS)
-              "$HOST" "$A/VST3/Lumen Leveler.vst3" ;;
+              "$HOST" "$A/VST3/Pulse-2A.vst3" ;;
             Windows)
-              "$HOST" "$A/VST3/Lumen Leveler.vst3" ;;
+              "$HOST" "$A/VST3/Pulse-2A.vst3" ;;
           esac
 
       - name: Apple auval (Logic / GarageBand compatibility)
         if: runner.os == 'macOS'
         run: |
           mkdir -p ~/Library/Audio/Plug-Ins/Components
-          cp -R "build/LumenLeveler_artefacts/Release/AU/Lumen Leveler.component" ~/Library/Audio/Plug-Ins/Components/
+          cp -R "build/Pulse2A_artefacts/Release/AU/Pulse-2A.component" ~/Library/Audio/Plug-Ins/Components/
           killall -9 AudioComponentRegistrar || true
-          auval -v aufx Lml2 Lmna
+          auval -v aufx Pl2a Plsa
 
       - uses: actions/upload-artifact@v4
         with:
-          name: LumenLeveler-${{ matrix.name }}
+          name: Pulse2A-${{ matrix.name }}
           path: |
-            build/LumenLeveler_artefacts/Release/VST3
-            build/LumenLeveler_artefacts/Release/AU
-            build/LumenLeveler_artefacts/Release/CLAP
-            build/LumenLeveler_artefacts/Release/LV2
-            build/LumenLeveler_artefacts/Release/Standalone
+            build/Pulse2A_artefacts/Release/VST3
+            build/Pulse2A_artefacts/Release/AU
+            build/Pulse2A_artefacts/Release/CLAP
+            build/Pulse2A_artefacts/Release/LV2
+            build/Pulse2A_artefacts/Release/Standalone
             build/meas/*.png
           if-no-files-found: ignore
