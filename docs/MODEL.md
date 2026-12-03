@@ -62,3 +62,11 @@ Lumen Leveler는 1960년대 진공관·광학식 레벨링 앰프(빈티지 원�
 ## 이름에 대해
 
 "LA-2A"와 "Teletronix"는 Universal Audio의 상표입니다. 그래서 제품 이름과 외관은 독자적으로 만들었습니다.
+
+## 그래프
+
+![UI](images/ui.png)
+
+![정적 압축 곡선](images/static.png)
+
+![어택과 릴리즈](images/timing.png)
