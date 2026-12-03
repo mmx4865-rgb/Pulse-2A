@@ -55,6 +55,11 @@ jobs:
           "$MEASURE" build/meas
           python tests/run_tests.py build/meas
 
+      - name: Processor test (host behaviour outside the format contracts)
+        run: |
+          PT=$(find build -type f \( -name lumen_processor_test -o -name lumen_processor_test.exe \) -path "*artefacts*" | head -1)
+          if [ "$RUNNER_OS" = "Linux" ]; then xvfb-run -a "$PT"; else "$PT"; fi
+
       - name: Host test (loads the built plugins like a DAW)
         run: |
           A="$PWD/build/LumenLeveler_artefacts/Release"

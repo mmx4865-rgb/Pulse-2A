@@ -12,6 +12,7 @@ LumenLevelerProcessor::LumenLevelerProcessor()
     pLimit    = apvts.getRawParameterValue (ParamIDs::limit);
     pEmphasis = apvts.getRawParameterValue (ParamIDs::emphasis);
     pLink     = apvts.getRawParameterValue (ParamIDs::stereoLink);
+    pBypass   = apvts.getRawParameterValue (ParamIDs::bypass);
 }
 
 juce::AudioProcessorValueTreeState::ParameterLayout LumenLevelerProcessor::createLayout()
@@ -45,6 +46,9 @@ juce::AudioProcessorValueTreeState::ParameterLayout LumenLevelerProcessor::creat
     layout.add (std::make_unique<AudioParameterBool> (
         ParameterID { ParamIDs::stereoLink, 1 }, "Stereo Link", true));
 
+    layout.add (std::make_unique<AudioParameterBool> (
+        ParameterID { ParamIDs::bypass, 1 }, "Bypass", false));
+
     layout.add (std::make_unique<AudioParameterChoice> (
         ParameterID { ParamIDs::meterMode, 1 }, "Meter", StringArray { "Gain Reduction", "+4", "+10" }, 0));
 
@@ -55,30 +59,87 @@ bool LumenLevelerProcessor::isBusesLayoutSupported (const BusesLayout& layouts) 
 {
     const auto in  = layouts.getMainInputChannelSet();
     const auto out = layouts.getMainOutputChannelSet();
-    if (in != out) return false;
-    return out == juce::AudioChannelSet::mono() || out == juce::AudioChannelSet::stereo();
+    const auto mono = juce::AudioChannelSet::mono(), stereo = juce::AudioChannelSet::stereo();
+    if (out != mono && out != stereo) return false;
+    // mono -> mono, stereo -> stereo, and mono -> stereo (mono track into a
+    // stereo insert in Logic, Pro Tools, Cubase...)
+    return in == out || (in == mono && out == stereo);
 }
 
 void LumenLevelerProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
-    const int numChannels = juce::jmax (1, getTotalNumOutputChannels());
+    // Always prepared for two channels: hosts may change the layout between
+    // prepareToPlay and processBlock, and the buffer decides what is processed.
+    const int numChannels = opto::OptoLeveler::maxChannels;
+    maxBlock = juce::jmax (1, samplesPerBlock);
 
     oversampling = std::make_unique<juce::dsp::Oversampling<float>> (
         (size_t) numChannels, oversamplingFactorLog2,
         juce::dsp::Oversampling<float>::filterHalfBandPolyphaseIIR, true, false);
-    oversampling->initProcessing ((size_t) samplesPerBlock);
+    oversampling->initProcessing ((size_t) maxBlock);
 
     leveler.prepare (sampleRate * double (1 << oversamplingFactorLog2), numChannels);
-    setLatencySamples ((int) std::round (oversampling->getLatencyInSamples()));
+
+    const int latency = (int) std::round (oversampling->getLatencyInSamples());
+    setLatencySamples (latency);
+
+    // dry path delayed by the same latency, so bypass keeps the timing
+    dryDelay.setSize (numChannels, juce::jmax (1, latency), false, true);
+    dryDelay.clear();
+    dryPos = 0;
+    dryScratch.setSize (numChannels, maxBlock, false, true);
+
+    bypassMix.reset (sampleRate, 0.02);
+    bypassMix.setCurrentAndTargetValue (pBypass->load() > 0.5f ? 1.0f : 0.0f);
+}
+
+void LumenLevelerProcessor::delayDry (juce::AudioBuffer<float>& buffer, int start, int n)
+{
+    const int len = dryDelay.getNumSamples();
+    if (len == 0) return;   // not prepared yet: pass through
+    const int latency = getLatencySamples();
+    for (int c = 0; c < juce::jmin (buffer.getNumChannels(), dryDelay.getNumChannels()); ++c)
+    {
+        auto* d = dryDelay.getWritePointer (c);
+        auto* x = buffer.getWritePointer (c, start);
+        int pos = dryPos;
+        for (int i = 0; i < n; ++i)
+        {
+            const float in = x[i];
+            x[i] = latency > 0 ? d[pos] : in;
+            d[pos] = in;
+            if (++pos >= len) pos = 0;
+        }
+    }
+    dryPos = (dryPos + n) % len;
+}
+
+void LumenLevelerProcessor::prepareInputs (juce::AudioBuffer<float>& buffer)
+{
+    const int numIn = getTotalNumInputChannels();
+    const int numOut = getTotalNumOutputChannels();
+    if (numIn == 1 && numOut >= 2)
+        buffer.copyFrom (1, 0, buffer, 0, 0, buffer.getNumSamples());   // mono source on both sides
+    else
+        for (int c = numIn; c < numOut; ++c)
+            buffer.clear (c, 0, buffer.getNumSamples());
+}
+
+void LumenLevelerProcessor::processBlockBypassed (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
+{
+    // Hosts that bypass without our parameter: pass audio, keep the latency.
+    prepareInputs (buffer);
+    for (int start = 0; start < buffer.getNumSamples(); start += maxBlock)
+        delayDry (buffer, start, juce::jmin (maxBlock, buffer.getNumSamples() - start));
 }
 
 void LumenLevelerProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer&)
 {
     juce::ScopedNoDenormals noDenormals;
+    const int numSamples = buffer.getNumSamples();
+    if (numSamples == 0 || oversampling == nullptr) return;
 
-    const int numIn = getTotalNumInputChannels();
-    for (int c = numIn; c < getTotalNumOutputChannels(); ++c)
-        buffer.clear (c, 0, buffer.getNumSamples());
+    prepareInputs (buffer);
 
     opto::Parameters p;
     p.peakReduction = pPeak->load();
@@ -87,16 +148,43 @@ void LumenLevelerProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce
     p.emphasis      = pEmphasis->load();
     p.stereoLink    = pLink->load() > 0.5f;
     leveler.setParameters (p);
+    bypassMix.setTargetValue (pBypass->load() > 0.5f ? 1.0f : 0.0f);
 
-    juce::dsp::AudioBlock<float> block (buffer);
-    auto up = oversampling->processSamplesUp (block);
+    // Some hosts send more samples than they announced in prepareToPlay:
+    // work in chunks the oversampler was prepared for.
+    const int nch = juce::jmin (buffer.getNumChannels(), dryScratch.getNumChannels());
+    juce::dsp::AudioBlock<float> whole = juce::dsp::AudioBlock<float> (buffer).getSubsetChannelBlock (0, (size_t) nch);
+    for (int start = 0; start < numSamples; start += maxBlock)
+    {
+        const int n = juce::jmin (maxBlock, numSamples - start);
+        auto block = whole.getSubBlock ((size_t) start, (size_t) n);
 
-    float* channels[opto::OptoLeveler::maxChannels] {};
-    const int nch = (int) juce::jmin (up.getNumChannels(), (size_t) opto::OptoLeveler::maxChannels);
-    for (int c = 0; c < nch; ++c) channels[c] = up.getChannelPointer ((size_t) c);
-    leveler.process (channels, nch, (int) up.getNumSamples());
+        // dry copy goes through a delay equal to the latency, every block, so
+        // bypass is instant and time-aligned whenever the host switches it
+        for (int c = 0; c < nch; ++c)
+            dryScratch.copyFrom (c, 0, buffer, c, start, n);
+        delayDry (dryScratch, 0, n);
 
-    oversampling->processSamplesDown (block);
+        auto up = oversampling->processSamplesUp (block);
+        float* channels[opto::OptoLeveler::maxChannels] {};
+        const int och = (int) juce::jmin (up.getNumChannels(), (size_t) opto::OptoLeveler::maxChannels);
+        for (int c = 0; c < och; ++c) channels[c] = up.getChannelPointer ((size_t) c);
+        leveler.process (channels, och, (int) up.getNumSamples());
+        oversampling->processSamplesDown (block);
+
+        if (bypassMix.isSmoothing() || bypassMix.getTargetValue() > 0.0f)
+        {
+            for (int i = 0; i < n; ++i)
+            {
+                const float b = bypassMix.getNextValue();
+                for (int c = 0; c < nch; ++c)
+                {
+                    auto* y = buffer.getWritePointer (c, start);
+                    y[i] = y[i] * (1.0f - b) + dryScratch.getSample (c, i) * b;
+                }
+            }
+        }
+    }
 
     gainReductionDb.store (leveler.getGainReductionDb());
     float rms = 0.0f;
@@ -116,6 +204,11 @@ void LumenLevelerProcessor::setStateInformation (const void* data, int sizeInByt
     if (auto xml = getXmlFromBinary (data, sizeInBytes))
         if (xml->hasTagName (apvts.state.getType()))
             apvts.replaceState (juce::ValueTree::fromXml (*xml));
+}
+
+juce::AudioProcessorParameter* LumenLevelerProcessor::getBypassParameter() const
+{
+    return apvts.getParameter (ParamIDs::bypass);
 }
 
 juce::AudioProcessorEditor* LumenLevelerProcessor::createEditor()

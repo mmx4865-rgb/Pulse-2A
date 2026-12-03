@@ -96,7 +96,7 @@ static void testPlugin (AudioPluginFormatManager& fm, const String& path, const 
     std::printf ("  name: %s / %s, category: %s\n", desc.name.toRawUTF8(), desc.manufacturerName.toRawUTF8(), desc.category.toRawUTF8());
 
     std::mt19937 rng (1234);
-    for (double sr : { 44100.0, 48000.0, 88200.0, 96000.0, 192000.0 })
+    for (double sr : { 44100.0, 48000.0, 88200.0, 96000.0, 192000.0, 384000.0 })
     {
         String err;
         auto inst = fm.createPluginInstance (desc, sr, 512, err);
@@ -105,10 +105,14 @@ static void testPlugin (AudioPluginFormatManager& fm, const String& path, const 
 
         // LV2 ports are fixed when the bundle is built (stereo here), so a host
         // cannot switch an LV2 instance to mono at run time.
-        const bool fixedPorts = desc.pluginFormatName == "LV2";
+        // JUCE's VST3 *test host* does not pass a layout change on to the plugin
+        // (the plugin stays stereo), so mono audio is checked in processor_test
+        // and only the layout negotiation is checked here for VST3.
+        const bool fixedPorts = desc.pluginFormatName == "LV2" || desc.pluginFormatName == "VST3";
         for (int ch : { 2, 1 })
         {
             if (fixedPorts && ch == 1) continue;
+            inst->releaseResources();   // DAWs deactivate a plugin before changing its layout
             auto layout = inst->getBusesLayout();
             const auto set = ch == 2 ? AudioChannelSet::stereo() : AudioChannelSet::mono();
             layout.getMainInputChannelSet() = set;
@@ -122,6 +126,26 @@ static void testPlugin (AudioPluginFormatManager& fm, const String& path, const 
             processFor (*inst, ch, 0.2, sr, 1, rng, 0.5f, false);
             inst->releaseResources();
         }
+    }
+
+    // layout negotiation, as a DAW does it before inserting the plugin
+    if (desc.pluginFormatName != "LV2")
+    {
+        String e2;
+        auto p = fm.createPluginInstance (desc, 48000.0, 512, e2);
+        p->releaseResources();
+        auto layoutFor = [] (AudioChannelSet in, AudioChannelSet out)
+        {
+            AudioProcessor::BusesLayout l;
+            l.inputBuses.add (in); l.outputBuses.add (out);
+            return l;
+        };
+        const auto mono = AudioChannelSet::mono(), stereo = AudioChannelSet::stereo();
+        expect (p->checkBusesLayoutSupported (layoutFor (stereo, stereo)), "negotiates stereo -> stereo");
+        expect (p->checkBusesLayoutSupported (layoutFor (mono, mono)),     "negotiates mono -> mono");
+        expect (p->checkBusesLayoutSupported (layoutFor (mono, stereo)),   "negotiates mono -> stereo (mono track, stereo insert)");
+        expect (! p->checkBusesLayoutSupported (layoutFor (stereo, mono)), "refuses stereo -> mono");
+        expect (! p->checkBusesLayoutSupported (layoutFor (AudioChannelSet::create5point1(), AudioChannelSet::create5point1())), "refuses 5.1");
     }
 
     String err;
@@ -147,6 +171,35 @@ static void testPlugin (AudioPluginFormatManager& fm, const String& path, const 
         const float made = steadyRms (*inst, 2, 48000.0, Decibels::decibelsToGain (-18.0f) * 1.414f);
         expect (std::abs ((made - comp) - 12.0f) < 1.5f, "Gain +12 dB is make-up only: +" + String (made - comp, 2) + " dB");
     }
+
+    // host bypass: the host finds our bypass parameter, and bypassed audio is
+    // the input delayed by exactly the reported latency (no timing jump)
+    if (auto* bp = inst->getBypassParameter())
+    {
+        expect (true, "host bypass parameter exposed (" + bp->getName (32) + ")");
+        if (auto* pr = findParam (*inst, "Peak Reduction")) pr->setValueNotifyingHost (0.8f);
+        bp->setValueNotifyingHost (1.0f);
+        const int L = inst->getLatencySamples();
+        AudioBuffer<float> b (2, 256); MidiBuffer m;
+        std::vector<float> in, out;
+        for (int k = 0; k < 40; ++k)
+        {
+            for (int i = 0; i < 256; ++i)
+            {
+                const float v = 0.5f * std::sin (0.031f * float (k * 256 + i));
+                b.setSample (0, i, v); b.setSample (1, i, v); in.push_back (v);
+            }
+            inst->processBlock (b, m);
+            for (int i = 0; i < 256; ++i) out.push_back (b.getSample (0, i));
+        }
+        float err = 0;
+        for (size_t i = 8192; i < out.size(); ++i) err = jmax (err, std::abs (out[i] - in[i - (size_t) L]));
+        expect (err < 1e-5f, "bypassed audio == input delayed by the latency (max error " + String (err) + ")");
+        bp->setValueNotifyingHost (0.0f);
+        if (auto* pr = findParam (*inst, "Peak Reduction")) pr->setValueNotifyingHost (0.0f);
+    }
+    else if (desc.pluginFormatName != "LV2")
+        expect (false, "host bypass parameter exposed");
 
     // automation at audio rate: move every parameter every block
     {

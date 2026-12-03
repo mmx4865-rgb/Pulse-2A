@@ -13,6 +13,7 @@ namespace ParamIDs
     inline constexpr auto emphasis      = "emphasis";
     inline constexpr auto stereoLink    = "stereoLink";
     inline constexpr auto meterMode     = "meterMode";
+    inline constexpr auto bypass        = "bypass";
 }
 
 class LumenLevelerProcessor : public juce::AudioProcessor
@@ -25,7 +26,10 @@ public:
     void releaseResources() override {}
     bool isBusesLayoutSupported (const BusesLayout& layouts) const override;
     void processBlock (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
+    void processBlockBypassed (juce::AudioBuffer<float>&, juce::MidiBuffer&) override;
     using AudioProcessor::processBlock;
+    using AudioProcessor::processBlockBypassed;
+    juce::AudioProcessorParameter* getBypassParameter() const override;
 
     juce::AudioProcessorEditor* createEditor() override;
     bool hasEditor() const override { return true; }
@@ -63,6 +67,15 @@ private:
     std::atomic<float>* pLimit = nullptr;
     std::atomic<float>* pEmphasis = nullptr;
     std::atomic<float>* pLink = nullptr;
+    std::atomic<float>* pBypass = nullptr;
+
+    void prepareInputs (juce::AudioBuffer<float>&);
+    void delayDry (juce::AudioBuffer<float>&, int start, int n);
+
+    int maxBlock = 512;
+    juce::AudioBuffer<float> dryDelay, dryScratch;
+    int dryPos = 0;
+    juce::LinearSmoothedValue<float> bypassMix;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (LumenLevelerProcessor)
 };

@@ -8,6 +8,10 @@ if(APPLE)
     set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64" CACHE STRING "")   # universal binary
 endif()
 
+# Windows: link the C++ runtime statically, so the plugin loads on PCs
+# without the Visual C++ Redistributable installed.
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+
 option(LUMEN_BUILD_CLAP  "Build the CLAP format (Bitwig, Reaper, FL Studio, Studio One...)" ON)
 option(LUMEN_BUILD_TESTS "Build the offline DSP measurement program" ON)
 set(LUMEN_AAX_SDK_PATH "" CACHE PATH "Path to the Avid AAX SDK. When set, the AAX (Pro Tools) format is built too.")
@@ -99,5 +103,22 @@ if(LUMEN_BUILD_TESTS)
     target_link_libraries(lumen_host_test PRIVATE
         juce::juce_audio_processors
         juce::juce_gui_basics
+        juce::juce_recommended_config_flags)
+endif()
+
+# Direct processor test (no plugin wrapper): host behaviour outside the plugin-format contracts.
+if(LUMEN_BUILD_TESTS)
+    juce_add_console_app(lumen_processor_test PRODUCT_NAME "lumen_processor_test")
+    target_sources(lumen_processor_test PRIVATE
+        tests/processor_test.cpp
+        Source/PluginProcessor.cpp
+        Source/PluginEditor.cpp)
+    target_compile_definitions(lumen_processor_test PRIVATE
+        JucePlugin_Name="Lumen Leveler"
+        JUCE_WEB_BROWSER=0
+        JUCE_USE_CURL=0)
+    target_link_libraries(lumen_processor_test PRIVATE
+        juce::juce_audio_utils
+        juce::juce_dsp
         juce::juce_recommended_config_flags)
 endif()
