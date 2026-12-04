@@ -6,6 +6,7 @@
 
 #include "../Source/dsp/OptoLeveler.h"
 
+#include <cmath>
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -167,6 +168,131 @@ static void frequencyResponse (const std::string& dir)
     std::fclose (f);
 }
 
+// ---------------------------------------------------------------------------
+// Precise figures (written to precise.csv, checked to 0.1 % by run_tests.py).
+// Gain reduction is read every sample and smoothed over two periods of the
+// 1 kHz test tone, which removes the cell's per-half-cycle ripple.
+
+using Series = std::vector<std::pair<double, double>>;
+
+static Series smoothTwoPeriods (const Series& v)
+{
+    const int w = 353, h = w / 2;   // 2 ms at 176.4 kHz
+    std::vector<double> c (v.size() + 1, 0.0);
+    for (size_t i = 0; i < v.size(); ++i) c[i + 1] = c[i] + v[i].second;
+    Series o;
+    for (size_t i = h; i + h < v.size(); ++i) o.push_back ({ v[i].first, (c[i + h + 1] - c[i - h]) / w });
+    return o;
+}
+
+static double crossing (const Series& v, double level, bool rising)
+{
+    for (size_t i = 1; i < v.size(); ++i)
+    {
+        const bool c = rising ? (v[i].second >= level && v[i - 1].second < level)
+                              : (v[i].second <= level && v[i - 1].second > level);
+        if (c)
+        {
+            const double f = (level - v[i - 1].second) / (v[i].second - v[i - 1].second);
+            return v[i - 1].first + f * (v[i].first - v[i - 1].first);
+        }
+    }
+    return std::nan ("");
+}
+
+static double attackMs()
+{
+    Parameters p; p.peakReduction = 75;
+    Run run (p); Series v; double t = -1.0;
+    auto rec = [&] (float g, const float*, int m) { t += m / fs; v.push_back ({ t, g }); };
+    run.sine (1000, -40, 1.0, 1, rec);
+    run.sine (1000, -10, 1.0, 1, rec);
+    const Series s = smoothTwoPeriods (v);
+    Series after; for (auto& x : s) if (x.first >= 0) after.push_back (x);
+    return 1000 * crossing (after, 0.63 * s.back().second, true);
+}
+
+static double releaseHalfMs()
+{
+    Parameters p; p.peakReduction = 75;
+    Run run (p); Series v; double t = -0.3;
+    auto rec = [&] (float g, const float*, int m) { t += m / fs; v.push_back ({ t, g }); };
+    run.sine (1000, -40, 0.5, 1760, [] (float, const float*, int) {});
+    run.sine (1000, -10, 0.3, 1, rec);
+    run.sine (1000, -40, 0.5, 1, rec);
+    const Series s = smoothTwoPeriods (v);
+    double peak = 0; Series after;
+    for (auto& x : s) { if (x.first < 0) peak = x.second; else after.push_back (x); }
+    return 1000 * crossing (after, 0.5 * peak, false);
+}
+
+// steady state: output RMS (dBFS) over the last `tailSecs`, and the meter's gain reduction
+template <typename Gen>
+static double steadyOut (const Parameters& p, Gen&& gen, double secs, double tailSecs, float* grOut)
+{
+    OptoLeveler dsp; dsp.prepare (fs, 2); dsp.setParameters (p); dsp.reset();
+    const int n = int (secs * fs), block = 4096; const long tailStart = long ((secs - tailSecs) * fs);
+    std::vector<float> l (block), r (block); double sum = 0; long cnt = 0;
+    for (int done = 0; done < n; done += block)
+    {
+        const int m = std::min (block, n - done);
+        for (int i = 0; i < m; ++i) l[size_t (i)] = r[size_t (i)] = gen (done + i);
+        float* d[2] { l.data(), r.data() };
+        dsp.process (d, 2, m);
+        for (int i = 0; i < m; ++i) if (done + i >= tailStart) { sum += double (l[size_t (i)]) * l[size_t (i)]; ++cnt; }
+    }
+    if (grOut) *grOut = dsp.getGainReductionDb();
+    return 10 * std::log10 (sum / double (cnt));
+}
+
+static float sineGen (double dbfs, long i) { return db2lin (dbfs) * float (std::sqrt (2.0) * std::sin (twoPi * 1000.0 * double (i) / fs)); }
+
+// voice-like: 150 Hz harmonic tone with a +-9 dB syllable envelope at 4 Hz
+static float voiceGen (double dbfs, long i)
+{
+    const double t = double (i) / fs;
+    double v = 0;
+    for (int k = 1; k <= 12; ++k) v += std::sin (twoPi * 150.0 * k * (t + 0.0003 * k)) / k;
+    const double env = std::pow (10.0, 9.0 * std::sin (twoPi * 4.0 * t) / 20.0);
+    return float (db2lin (dbfs) * std::sqrt (2.0) * 0.71 * v / 1.6 * env);
+}
+
+static void precise (const std::string& dir)
+{
+    FILE* f = std::fopen ((dir + "/precise.csv").c_str(), "w");
+    std::fprintf (f, "item,condition,expected,measured\n");
+    std::fprintf (f, "attack_ms,PR 75 step -40 to -10 dBFS,10,%.6f\n", attackMs());
+    std::fprintf (f, "release_half_ms,PR 75 after 0.3 s at -10 dBFS,60,%.6f\n", releaseHalfMs());
+    {
+        Parameters p; p.peakReduction = 100; p.limit = true; float gr = 0;
+        steadyOut (p, [] (long i) { return sineGen (6.0, i); }, 4.0, 0.5, &gr);
+        std::fprintf (f, "max_gr_db,PR 100 LIMIT +6 dBFS,40,%.6f\n", gr);
+    }
+    // Gain: output change against the knob's dB (0.8 dB per step), under ~15 dB of GR
+    for (int sig = 0; sig < 2; ++sig)
+    {
+        auto gen = [sig] (long i) { return sig ? voiceGen (-18.0, i) : sineGen (-18.0, i); };
+        Parameters p; p.peakReduction = 85; p.gain = 50;
+        const double ref = steadyOut (p, gen, 6.0, 2.0, nullptr);
+        for (float g : { 60.0f, 70.0f, 80.0f, 90.0f, 100.0f })
+        {
+            p.gain = g;
+            std::fprintf (f, "gain_db,%s PR 85 GAIN 50 to %g,%g,%.6f\n", sig ? "voice" : "sine", double (g),
+                          double (0.8f * (g - 50.0f)), steadyOut (p, gen, 6.0, 2.0, nullptr) - ref);
+        }
+    }
+    // Gain reduction: the meter (cell) against the reduction measured at the output
+    for (double in : { -18.0, -10.0 })
+        for (float pr : { 60.0f, 70.0f, 85.0f })
+        {
+            Parameters p0; Parameters p; p.peakReduction = pr; float gr = 0;
+            const double o0 = steadyOut (p0, [in] (long i) { return sineGen (in, i); }, 4.0, 0.5, nullptr);
+            const double o  = steadyOut (p,  [in] (long i) { return sineGen (in, i); }, 4.0, 0.5, &gr);
+            std::fprintf (f, "gr_meter_db,in %g dBFS PR %g,%.6f,%.6f\n", in, double (pr), o0 - o, double (gr));
+        }
+    std::fclose (f);
+}
+
 int main (int argc, char** argv)
 {
     const std::string dir = argc > 1 ? argv[1] : ".";
@@ -174,5 +300,6 @@ int main (int argc, char** argv)
     timing (dir);
     harmonics (dir);
     frequencyResponse (dir);
+    precise (dir);
     std::puts ("measurements written");
 }

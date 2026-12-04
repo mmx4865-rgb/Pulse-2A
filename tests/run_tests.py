@@ -4,11 +4,13 @@ unit and draws plots.
 Usage: python3 tests/run_tests.py <measurement dir>
 
 Targets (see docs/MODEL.md for sources):
-  - attack ~10 ms                                   (SOS 2016)
-  - first ~half of release fast (~60 ms)            (SOS 2016)
+  - attack 10 ms                       to 0.1 %      (SOS 2016: ~10 ms)
+  - first half of release 60 ms        to 0.1 %      (SOS 2016: ~60 ms)
   - full release 1..15 s, slower after long GR      (SOS 2016)
-  - COMPRESS ~3:1 to 4:1, soft knee                 (MusicRadar 2013 / SOS 2016)
-  - LIMIT "to all intents and purposes" inf:1       (SOS 2016)
+  - COMPRESS 3:1, soft knee            to 0.1 %      (MusicRadar 2013: 3:1; SOS 2016: 3-4:1)
+  - LIMIT "to all intents and purposes" inf:1: output rises < 0.1 dB per 10 dB in (SOS 2016)
+  - maximum gain reduction 40 dB       to 0.1 %      (SOS 2016)
+  - Gain: output follows the knob (0.8 dB/step) to 0.1 %; meter GR == heard GR to 0.1 %
   - Gain does not change the amount of compression  (feedback design)
   - low colour at nominal level, more when driven, lows saturate first (assumed / SOS)
 """
@@ -50,15 +52,16 @@ def ratio_at(mode, pr, gr_lo, gr_hi):
 
 
 print("\n== compression ratio ==")
-check("COMPRESS ratio (6-15 dB GR, PR 60)", ratio_at("compress", 60, 6, 15), 2.8, 4.5, ":1")
-check("COMPRESS ratio (6-15 dB GR, PR 80)", ratio_at("compress", 80, 6, 15), 2.8, 4.5, ":1")
-check("LIMIT ratio (6-15 dB GR, PR 60)", ratio_at("limit", 60, 6, 15), 10, 1e9, ":1")
+check("COMPRESS ratio (6-15 dB GR, PR 60)", ratio_at("compress", 60, 6, 15), 2.997, 3.003, ":1")
+check("COMPRESS ratio (6-15 dB GR, PR 80)", ratio_at("compress", 80, 6, 15), 2.997, 3.003, ":1")
+check("LIMIT ratio (6-15 dB GR, PR 60)", ratio_at("limit", 60, 6, 15), 100, 1e9, ":1")
+check("LIMIT ratio (6-15 dB GR, PR 80)", ratio_at("limit", 80, 6, 15), 100, 1e9, ":1")
 check("COMPRESS knee is soft: ratio at 1-4 dB GR, PR 60", ratio_at("compress", 60, 1, 4), 1.3, 3.0, ":1")
 for pr in (40, 60, 80):
     outs = [p[1] for p in static[("limit", pr)]]
     check(f"LIMIT does not fold over (max - last output), PR {pr:g}", max(outs) - outs[-1], 0, 3, " dB")
 pr80 = static[("compress", 80)]
-check("max GR at +6 dBFS, PR 80", max(p[2] for p in pr80), 15, 45, " dB")
+check("GR at +6 dBFS, PR 80 (COMPRESS)", max(p[2] for p in pr80), 15, 45, " dB")
 
 fig, ax = plt.subplots(1, 2, figsize=(11, 4.5))
 for i, mode in enumerate(["compress", "limit"]):
@@ -81,7 +84,7 @@ step_t = 1.0
 after = att[att[:, 0] >= step_t]
 final = after[-1, 1]
 t63 = after[np.argmax(after[:, 1] >= 0.63 * final), 0] - step_t
-check("attack (to 63 % of final GR)", t63 * 1000, 5, 20, " ms")
+check("attack, coarse plot data (to 63 % of final GR)", t63 * 1000, 5, 20, " ms")
 
 
 def release_times(name):
@@ -98,7 +101,7 @@ for name in ("release_short", "release_long"):
     print(f"      {name}: GR before release {peak:.1f} dB, 50 % in {t50*1000:.0f} ms, 90 % in {t90:.2f} s")
 _, s50, s90 = release_times("release_short")
 _, l50, l90 = release_times("release_long")
-check("first half of release (short burst)", s50 * 1000, 30, 200, " ms")
+check("first half of release, coarse plot data", s50 * 1000, 30, 200, " ms")
 check("full (90 %) release after short burst", s90, 0.5, 6, " s")
 check("full (90 %) release after 10 s of GR", l90, 3, 18, " s")
 check("long GR releases slower than short (ratio)", l90 / s90, 1.5, 100, "x")
@@ -121,6 +124,13 @@ out_at = lambda gk: float([x for x in thd if float(x["freq"]) == 1000 and float(
 # and the output stage has the headroom for the make-up gain to come through.
 check("Gain moves output only (70 vs 50 -> +16 dB nominal)", out_at(70) - out_at(50), 15.5, 16.5, " dB")
 check("make-up comes through when pushed (85 vs 50 -> +28 dB nominal)", out_at(85) - out_at(50), 25, 28.5, " dB")
+
+# ---------------------------------------------------------------- precise (0.1 %)
+print("\n== precise figures: error must be within 0.1 % ==")
+for r in rows("precise.csv"):
+    exp_, meas = float(r["expected"]), float(r["measured"])
+    err = 100 * (meas - exp_) / exp_
+    check(f"{r['item']} [{r['condition']}] {meas:.4f} vs {exp_:.4f}, error %", err, -0.1, 0.1, " %")
 
 # ---------------------------------------------------------------- colour
 print("\n== colour (harmonics) ==")

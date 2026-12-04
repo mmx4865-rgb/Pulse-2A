@@ -39,9 +39,9 @@ struct Constants
     // ---- T4 cell (published: ~10 ms attack, ~50 % release fast, rest 1-15 s,
     //      programme dependent; ratio ~3-4:1 soft knee / ~inf:1 limit) --------
     static constexpr float attackMs        = 10.0f;   // published (approx.): measured result, see cellAttackMs
-    static constexpr float cellAttackMs    = 9.0f;   // tuned so the measured attack is ~10 ms
+    static constexpr float cellAttackMs    = 8.69046f;   // tuned: measured attack (63 %) = 10.0 ms
     static constexpr float darkConductance = 0.03f;   // assumed: residual conductance of a dark cell
-    static constexpr float fastReleaseMs   = 60.0f;   // published (approx.)
+    static constexpr float fastReleaseMs   = 40.2209f;   // tuned: measured first half of release = 60.0 ms
     static constexpr float slowReleaseMinS = 1.0f;    // published (range)
     static constexpr float slowReleaseMaxS = 15.0f;   // published (range)
     static constexpr float fastShare       = 0.5f;    // "first half fast": published (approx.)
@@ -52,14 +52,17 @@ struct Constants
     // EL panel + photoresistor law: conductance ~ (|v| - v0)^exponent.
     // In a feedback loop the steady-state ratio is 1 + exponent, so the
     // exponent is tuned for a soft ~3.5:1 in COMPRESS (tests/run_tests.py).
-    static constexpr float lightExponent   = 2.9f;    // tuned to published ratio
+    static constexpr float lightExponent   = 2.67816f;   // tuned: measured COMPRESS ratio = 3.00:1
     static constexpr float elThreshold     = 0.02f;   // assumed: EL panel turn-on
-    static constexpr float scAmpLimit      = 60.0f;   // assumed: side-chain amp swing (caps max GR ~40 dB)
+    static constexpr float scAmpLimit      = 60.0f;   // assumed: side-chain amp swing
+    // Brightest panel / lowest LDR resistance: caps gain reduction near the published 40 dB maximum
+    // (SOS 2016). The cell flickers dark at each zero crossing, so the cap sits slightly above 40.
+    static constexpr float maxGrDb         = 40.1334f; // tuned: measured max GR (PR 100, LIMIT, +6 dBFS) = 40.0 dB
     // LIMIT: a steeper EL/side-chain response inside the same feedback loop
     // (ratio = 1 + exponent), so the curve flattens without folding over.
     // (An input feed-forward path was tried and removed: it folds the curve
     // over at high Peak Reduction.)
-    static constexpr float limitExponent   = 19.0f;   // tuned: "to all intents and purposes inf:1"
+    static constexpr float limitExponent   = 199.0f;  // tuned: output rises < 0.1 dB per 10 dB of input ("inf:1")
 
     // ---- tubes (assumed: low-level 2nd-harmonic-dominant colour) ------------
     static constexpr float tube1Sat   = 30.0f;  // 12AX7 stage swing, internal units
@@ -77,6 +80,10 @@ struct Constants
     static constexpr float outXfmrSat    = 6.0f;
     static constexpr float outXfmrHfHz   = 32000.0f; // gentle top roll-off ("smooth highs")
     static constexpr float dcBlockHz     = 6.0f;
+    // Output-stage level tracking: the output tube and transformer add their harmonics,
+    // but the level they would swallow when driven is restored, so the output follows the
+    // Gain knob in dB (product decision: Gain must make up for the compression it follows).
+    static constexpr float levelTrackMs  = 150.0f;
 
     // ---- R37 side-chain emphasis ------------------------------------------
     static constexpr float emphasisHz    = 1000.0f;  // assumed corner
@@ -141,6 +148,7 @@ public:
         cDc         = onePoleCoeff (C::dcBlockHz, fs);
         cEmph       = onePoleCoeff (C::emphasisHz, fs);
         cSmooth     = timeCoeff (0.02f, fs);
+        cLevel      = timeCoeff (C::levelTrackMs * 1e-3f, fs);
         reset();
     }
 
@@ -202,15 +210,32 @@ public:
                 auto& s = ch[size_t (c)];
                 const float G = cell[size_t (c)].fast + cell[size_t (c)].slow;
                 const float attenuated = xin[c] / (1.0f + G);          // LDR shunt divider
-                const float v1 = detail::tube (attenuated, Constants::tube1Sat, Constants::tube1Bias);
+                // tube 1 adds its harmonics; its level loss is restored so the gain reduction
+                // read by the meter (the cell) is the reduction heard at the output
+                const float v1raw = detail::tube (attenuated, Constants::tube1Sat, Constants::tube1Bias);
+                s.t1Mean += (v1raw - s.t1Mean) * cDc;
+                s.t1LinMean += (attenuated - s.t1LinMean) * cDc;
+                const float nl = v1raw - s.t1Mean, ln = attenuated - s.t1LinMean;
+                s.t1PowNl += (nl * nl - s.t1PowNl) * cLevel;
+                s.t1PowLin += (ln * ln - s.t1PowLin) * cLevel;
+                const float v1 = s.t1PowNl > 1e-12f ? v1raw * std::sqrt (s.t1PowLin / s.t1PowNl) : v1raw;
                 s.lastTube1 = v1;
 
-                float v2 = v1 * smGain;
-                s.biasEnv += (std::abs (v2) / Constants::tube2Sat - s.biasEnv) * cBiasEnv;
+                const float pre = v1 * smGain;
+                s.biasEnv += (std::abs (pre) / Constants::tube2Sat - s.biasEnv) * cBiasEnv;
                 const float bias = Constants::tube2Bias + Constants::tube2BiasShift * std::min (s.biasEnv, 1.0f);
-                v2 = detail::tube (v2, Constants::tube2Sat, bias);
+                const float v2 = detail::tube (pre, Constants::tube2Sat, bias);
 
                 float y = outputTransformer (s, v2);
+
+                // the same linear filters without the non-linear parts: the level Gain asks for
+                s.linHf += (pre - s.linHf) * cOutHf;
+                s.linDc += (s.linHf - s.linDc) * cDc;
+                const float lin = s.linHf - s.linDc;
+                s.powLin += (lin * lin - s.powLin) * cLevel;
+                s.powOut += (y * y - s.powOut) * cLevel;
+                if (s.powOut > 1e-12f)
+                    y *= std::sqrt (s.powLin / s.powOut);
                 data[c][i] = y * toFS;
             }
         }
@@ -228,6 +253,8 @@ private:
     {
         float inLow = 0, outLow = 0, outHf = 0, dc = 0;
         float lastTube1 = 0, emphLow = 0, biasEnv = 0;
+        float linHf = 0, linDc = 0, powLin = 0, powOut = 0;
+        float t1Mean = 0, t1LinMean = 0, t1PowNl = 0, t1PowLin = 0;
     };
 
     struct CellState { float fast = 0, slow = 0, memory = 0; };
@@ -264,8 +291,10 @@ private:
         v = Constants::scAmpLimit * std::tanh (v / Constants::scAmpLimit);
 
         // EL panel brightness -> photoresistor conductance (normalised to the series R)
-        const float drive = std::max (0.0f, std::abs (v) - Constants::elThreshold);
-        return std::pow (drive, params.limit ? Constants::limitExponent : Constants::lightExponent);
+        const float drive = std::abs (v) - Constants::elThreshold;
+        if (drive <= 0.0f) return 0.0f;
+        const float e = params.limit ? Constants::limitExponent : Constants::lightExponent;
+        return std::exp (std::min (e * std::log (drive), logMaxConductance));
     }
 
     void updateCell (CellState& c, float target)
@@ -301,7 +330,9 @@ private:
     int channels = 2;
 
     float cAttack = 0, cFastRel = 0, cSlowCharge = 0, cMemUp = 0, cMemDown = 0, cBiasEnv = 0;
-    float cInLow = 0, cOutLow = 0, cOutHf = 0, cDc = 0, cEmph = 0, cSmooth = 0;
+    float cInLow = 0, cOutLow = 0, cOutHf = 0, cDc = 0, cEmph = 0, cSmooth = 0, cLevel = 0;
+    // conductance G with 20*log10(1 + G) == maxGrDb
+    const float logMaxConductance = std::log (std::pow (10.0f, Constants::maxGrDb / 20.0f) - 1.0f);
     float smGain = 1, smSc = 0, smEmph = 0;
     float lastGrDb = 0;
 
