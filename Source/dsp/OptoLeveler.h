@@ -64,9 +64,9 @@ struct Constants
     // ---- tubes (assumed: low-level 2nd-harmonic-dominant colour) ------------
     static constexpr float tube1Sat   = 30.0f;  // 12AX7 stage swing, internal units
     static constexpr float tube1Bias  = 0.03f;  // asymmetry -> 2nd harmonic
-    static constexpr float tube2Sat   = 16.0f;  // output stage swing (~ +24 dBu clip region)
-    static constexpr float tube2Bias  = 0.04f;
-    static constexpr float tube2BiasShift = 0.12f; // bias moves with drive -> more 2nd when pushed
+    static constexpr float tube2Sat   = 34.0f;  // output stage swing (~ +30 dBu clip region): level keeps rising when Gain is pushed
+    static constexpr float tube2Bias  = 0.06f;
+    static constexpr float tube2BiasShift = 0.28f; // bias moves with drive -> more 2nd when pushed
     static constexpr float biasEnvMs  = 40.0f;
 
     // ---- transformers (published: "thickening", deeper/lower when driven;
@@ -110,7 +110,7 @@ namespace detail
 }
 
 // Gain mapping of the two front-panel knobs (shared with UI/tests).
-inline float gainKnobToDb (float knob)          { return -30.0f + 0.6f * knob; }    // 0..100 -> -30..+30 dB
+inline float gainKnobToDb (float knob)          { return -40.0f + 0.8f * knob; }    // 0..100 -> -40..+40 dB (original: ~40 dB of gain)
 inline float peakReductionToScGain (float knob)
 {
     if (knob <= 0.0f) return 0.0f;

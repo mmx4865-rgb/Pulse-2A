@@ -169,7 +169,7 @@ static void testPlugin (AudioPluginFormatManager& fm, const String& path, const 
         expect (comp < dry - 3.0f, "Peak Reduction compresses: " + String (comp, 2) + " dBFS");
         pGain->setValueNotifyingHost (0.7f);
         const float made = steadyRms (*inst, 2, 48000.0, Decibels::decibelsToGain (-18.0f) * 1.414f);
-        expect (std::abs ((made - comp) - 12.0f) < 1.5f, "Gain +12 dB is make-up only: +" + String (made - comp, 2) + " dB");
+        expect (std::abs ((made - comp) - 16.0f) < 1.5f, "Gain +16 dB is make-up only: +" + String (made - comp, 2) + " dB");
     }
 
     // host bypass: the host finds our bypass parameter, and bypassed audio is

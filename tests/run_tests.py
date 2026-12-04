@@ -115,13 +115,12 @@ fig.tight_layout(); fig.savefig(os.path.join(d, "timing.png"), dpi=110)
 # ---------------------------------------------------------------- Gain independence
 print("\n== controls ==")
 thd = rows("thd.csv")
-gr_by_gain = {}
-for gk in (50, 85):
-    # same input, PR 70: output difference must equal the gain difference
-    r = [x for x in thd if float(x["freq"]) == 1000 and float(x["pr"]) == 70 and float(x["gain_knob"]) == gk and float(x["in_db"]) == -18][0]
-    gr_by_gain[gk] = float(r["out_db"])
-diff = gr_by_gain[85] - gr_by_gain[50]
-check("Gain moves output only (85 vs 50 -> +21 dB nominal)", diff, 18.5, 21.5, " dB")
+out_at = lambda gk: float([x for x in thd if float(x["freq"]) == 1000 and float(x["pr"]) == 70
+                            and float(x["gain_knob"]) == gk and float(x["in_db"]) == -18][0]["out_db"])
+# same input, PR 70 (~8 dB GR): Gain is after the side-chain, so it moves the output only,
+# and the output stage has the headroom for the make-up gain to come through.
+check("Gain moves output only (70 vs 50 -> +16 dB nominal)", out_at(70) - out_at(50), 15.5, 16.5, " dB")
+check("make-up comes through when pushed (85 vs 50 -> +28 dB nominal)", out_at(85) - out_at(50), 25, 28.5, " dB")
 
 # ---------------------------------------------------------------- colour
 print("\n== colour (harmonics) ==")
@@ -129,8 +128,9 @@ T = lambda f, gk, pr, i: [x for x in thd if float(x["freq"]) == f and float(x["g
 nominal = T(1000, 50, 0, -18)
 check("THD @ +4 dBu (-18 dBFS), 1 kHz, unity", float(nominal["thd_pct"]), 0.05, 0.6, " %")
 check("2nd harmonic dominates at nominal (H2 - H3)", float(nominal["h2_db"]) - float(nominal["h3_db"]), 3, 60, " dB")
-hot = T(1000, 85, 0, -18)
-check("THD rises when Gain is pushed (+21 dB)", float(hot["thd_pct"]), 1.0, 15, " %")
+hot = T(1000, 70, 0, -18)    # +16 dB of Gain: about +20 dBu out, near the original's maximum output
+check("THD rises when Gain is pushed (+16 dB, ~+20 dBu out)", float(hot["thd_pct"]), 1.0, 15, " %")
+check("pushed colour stays 2nd-harmonic led (H2 - H3)", float(hot["h2_db"]) - float(hot["h3_db"]), 3, 60, " dB")
 lo = T(50, 50, 0, -4); hi = T(1000, 50, 0, -4)
 check("lows saturate first: THD 50 Hz / 1 kHz @ -4 dBFS", float(lo["thd_pct"]) / max(float(hi["thd_pct"]), 1e-6), 1.5, 1e3, "x")
 
