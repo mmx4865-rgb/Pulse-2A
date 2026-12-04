@@ -44,7 +44,7 @@ struct Run
             }
             float* d[2] { l.data(), r.data() };
             dsp.process (d, 2, m);
-            onBlock (dsp.getGainReductionDb(), l.data(), m);
+            onBlock (dsp.getCellGainReductionDb(), l.data(), m);
         }
     }
 };
@@ -170,20 +170,8 @@ static void frequencyResponse (const std::string& dir)
 
 // ---------------------------------------------------------------------------
 // Precise figures (written to precise.csv, checked to 0.1 % by run_tests.py).
-// Gain reduction is read every sample and smoothed over two periods of the
-// 1 kHz test tone, which removes the cell's per-half-cycle ripple.
 
 using Series = std::vector<std::pair<double, double>>;
-
-static Series smoothTwoPeriods (const Series& v)
-{
-    const int w = 353, h = w / 2;   // 2 ms at 176.4 kHz
-    std::vector<double> c (v.size() + 1, 0.0);
-    for (size_t i = 0; i < v.size(); ++i) c[i + 1] = c[i] + v[i].second;
-    Series o;
-    for (size_t i = h; i + h < v.size(); ++i) o.push_back ({ v[i].first, (c[i + h + 1] - c[i - h]) / w });
-    return o;
-}
 
 static double crossing (const Series& v, double level, bool rising)
 {
@@ -200,30 +188,61 @@ static double crossing (const Series& v, double level, bool rising)
     return std::nan ("");
 }
 
+// Timing is measured on the audio, as a listener (or a reviewer with a scope) would:
+// the output with Peak Reduction 75 against the same input through Peak Reduction 0,
+// each as an RMS envelope over two periods of the 1 kHz tone.
+struct Segment { double dbfs, secs; };
+
+static std::vector<float> render (float pr, const std::vector<Segment>& segs)
+{
+    Parameters p; p.peakReduction = pr;
+    Run run (p); std::vector<float> out;
+    for (auto& sg : segs)
+        run.sine (1000, sg.dbfs, sg.secs, 4096, [&] (float, const float* o, int m) { out.insert (out.end(), o, o + m); });
+    return out;
+}
+
+static Series heardGr (const std::vector<Segment>& segs)
+{
+    const auto a = render (0, segs), b = render (75, segs);
+    const size_t n = std::min (a.size(), b.size());
+    std::vector<double> ca (n + 1, 0.0), cb (n + 1, 0.0);
+    for (size_t i = 0; i < n; ++i) { ca[i + 1] = ca[i] + double (a[i]) * a[i]; cb[i + 1] = cb[i] + double (b[i]) * b[i]; }
+    // energy in [x0, x1) with fractional ends (exactly two periods, whatever the rate)
+    auto energy = [] (const std::vector<double>& c, double x0, double x1) {
+        auto at = [&c] (double x) { const size_t i = size_t (x); const double f = x - double (i); return c[i] + f * (c[i + 1] - c[i]); };
+        return at (x1) - at (x0);
+    };
+    const double period = fs / 1000.0;   // one period of the 1 kHz tone, in samples
+    std::vector<double> gr;
+    for (size_t i = size_t (period) + 1; double (i) + period + 1 < double (n); ++i)
+        gr.push_back (10 * std::log10 (energy (ca, double (i) - period, double (i) + period)
+                                       / energy (cb, double (i) - period, double (i) + period)));
+    // the cell moves in steps, once per half cycle: a centred half-period average removes them
+    std::vector<double> cg (gr.size() + 1, 0.0);
+    for (size_t i = 0; i < gr.size(); ++i) cg[i + 1] = cg[i] + gr[i];
+    const double q = period / 4;
+    const size_t first = size_t (period) + 1;
+    Series g;
+    for (size_t i = size_t (q) + 1; double (i) + q + 1 < double (gr.size()); ++i)
+        g.push_back ({ double (i + first) / fs, energy (cg, double (i) - q + 0.5, double (i) + q + 0.5) / (2 * q) });
+    return g;
+}
+
 static double attackMs()
 {
-    Parameters p; p.peakReduction = 75;
-    Run run (p); Series v; double t = -1.0;
-    auto rec = [&] (float g, const float*, int m) { t += m / fs; v.push_back ({ t, g }); };
-    run.sine (1000, -40, 1.0, 1, rec);
-    run.sine (1000, -10, 1.0, 1, rec);
-    const Series s = smoothTwoPeriods (v);
-    Series after; for (auto& x : s) if (x.first >= 0) after.push_back (x);
-    return 1000 * crossing (after, 0.63 * s.back().second, true);
+    const Series g = heardGr ({ { -40, 1.0 }, { -10, 1.0 } });
+    double fin = 0; Series after;
+    for (auto& x : g) { if (x.first >= 1.0) after.push_back (x); if (x.first <= 1.995) fin = x.second; }
+    return 1000 * (crossing (after, 0.63 * fin, true) - 1.0);
 }
 
 static double releaseHalfMs()
 {
-    Parameters p; p.peakReduction = 75;
-    Run run (p); Series v; double t = -0.3;
-    auto rec = [&] (float g, const float*, int m) { t += m / fs; v.push_back ({ t, g }); };
-    run.sine (1000, -40, 0.5, 1760, [] (float, const float*, int) {});
-    run.sine (1000, -10, 0.3, 1, rec);
-    run.sine (1000, -40, 0.5, 1, rec);
-    const Series s = smoothTwoPeriods (v);
+    const Series g = heardGr ({ { -40, 0.5 }, { -10, 0.3 }, { -40, 0.5 } });
     double peak = 0; Series after;
-    for (auto& x : s) { if (x.first < 0) peak = x.second; else after.push_back (x); }
-    return 1000 * crossing (after, 0.5 * peak, false);
+    for (auto& x : g) { if (x.first < 0.8) peak = x.second; else after.push_back (x); }
+    return 1000 * (crossing (after, 0.5 * peak, false) - 0.8);
 }
 
 // steady state: output RMS (dBFS) over the last `tailSecs`, and the meter's gain reduction
@@ -261,8 +280,10 @@ static void precise (const std::string& dir)
 {
     FILE* f = std::fopen ((dir + "/precise.csv").c_str(), "w");
     std::fprintf (f, "item,condition,expected,measured\n");
-    std::fprintf (f, "attack_ms,PR 75 step -40 to -10 dBFS,10,%.6f\n", attackMs());
-    std::fprintf (f, "release_half_ms,PR 75 after 0.3 s at -10 dBFS,60,%.6f\n", releaseHalfMs());
+    // the DSP core alone (no oversampling filters): within 0.5 %. The 0.1 % check of
+    // attack and release is made through the whole plug-in in tests/processor_test.cpp.
+    std::fprintf (f, "core_attack_ms,PR 75 step -40 to -10 dBFS (core alone),10,%.6f\n", attackMs());
+    std::fprintf (f, "core_release_half_ms,PR 75 after 0.3 s at -10 dBFS (core alone),60,%.6f\n", releaseHalfMs());
     {
         Parameters p; p.peakReduction = 100; p.limit = true; float gr = 0;
         steadyOut (p, [] (long i) { return sineGen (6.0, i); }, 4.0, 0.5, &gr);
@@ -296,6 +317,11 @@ static void precise (const std::string& dir)
 int main (int argc, char** argv)
 {
     const std::string dir = argc > 1 ? argv[1] : ".";
+    if (argc > 2 && std::string (argv[2]) == "--timing")   // quick check used while tuning
+    {
+        std::printf ("%.6f %.6f\n", attackMs(), releaseHalfMs());
+        return 0;
+    }
     staticCurves (dir);
     timing (dir);
     harmonics (dir);

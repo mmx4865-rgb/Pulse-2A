@@ -39,9 +39,9 @@ struct Constants
     // ---- T4 cell (published: ~10 ms attack, ~50 % release fast, rest 1-15 s,
     //      programme dependent; ratio ~3-4:1 soft knee / ~inf:1 limit) --------
     static constexpr float attackMs        = 10.0f;   // published (approx.): measured result, see cellAttackMs
-    static constexpr float cellAttackMs    = 8.69046f;   // tuned: measured attack (63 %) = 10.0 ms
+    static constexpr float cellAttackMs    = 8.59214f;   // tuned: attack heard through the plug-in (63 % of final GR) = 10.0 ms
     static constexpr float darkConductance = 0.03f;   // assumed: residual conductance of a dark cell
-    static constexpr float fastReleaseMs   = 40.2209f;   // tuned: measured first half of release = 60.0 ms
+    static constexpr float fastReleaseMs   = 39.08695f;   // tuned: first half of release heard through the plug-in = 60.0 ms
     static constexpr float slowReleaseMinS = 1.0f;    // published (range)
     static constexpr float slowReleaseMaxS = 15.0f;   // published (range)
     static constexpr float fastShare       = 0.5f;    // "first half fast": published (approx.)
@@ -84,6 +84,7 @@ struct Constants
     // but the level they would swallow when driven is restored, so the output follows the
     // Gain knob in dB (product decision: Gain must make up for the compression it follows).
     static constexpr float levelTrackMs  = 150.0f;
+    static constexpr float meterAverageMs = 50.0f;   // meter: power average of the heard reduction
 
     // ---- R37 side-chain emphasis ------------------------------------------
     static constexpr float emphasisHz    = 1000.0f;  // assumed corner
@@ -102,15 +103,17 @@ struct Parameters
 namespace detail
 {
     inline constexpr float pi = 3.14159265358979f;   // M_PI is not standard (MSVC)
-    inline float onePoleCoeff (float hz, float fs) { return 1.0f - std::exp (-2.0f * pi * hz / fs); }
-    inline float timeCoeff (float seconds, float fs) { return 1.0f - std::exp (-1.0f / (seconds * fs)); }
+    // Coefficients and filter/averaging states are double: at 4x a high host rate
+    // (up to 768 kHz) the slowest coefficients are ~1e-7, below float resolution.
+    inline double onePoleCoeff (double hz, double fs) { return 1.0 - std::exp (-2.0 * double (pi) * hz / fs); }
+    inline double timeCoeff (double seconds, double fs) { return 1.0 - std::exp (-1.0 / (seconds * fs)); }
 
     // Asymmetric tanh stage, unity small-signal gain. bias != 0 -> even harmonics.
-    inline float tube (float x, float sat, float bias)
+    inline double tube (double x, double sat, double bias)
     {
-        const float k  = 1.0f / sat;
-        const float t0 = std::tanh (bias);
-        return (std::tanh (k * x + bias) - t0) / (k * (1.0f - t0 * t0));
+        const double k  = 1.0 / sat;
+        const double t0 = std::tanh (bias);
+        return (std::tanh (k * x + bias) - t0) / (k * (1.0 - t0 * t0));
     }
 
     inline float dbToGain (float db) { return std::pow (10.0f, db / 20.0f); }
@@ -131,7 +134,7 @@ public:
 
     void prepare (double sampleRate, int numChannels)
     {
-        fs = float (sampleRate);
+        fs = sampleRate;
         channels = std::clamp (numChannels, 1, maxChannels);
 
         using namespace detail;
@@ -144,11 +147,12 @@ public:
         cBiasEnv    = timeCoeff (C::biasEnvMs * 1e-3f, fs);
         cInLow      = onePoleCoeff (C::inXfmrLowHz, fs);
         cOutLow     = onePoleCoeff (C::outXfmrLowHz, fs);
-        cOutHf      = onePoleCoeff (std::min (C::outXfmrHfHz, 0.45f * fs), fs);
+        cOutHf      = onePoleCoeff (std::min (double (C::outXfmrHfHz), 0.45 * fs), fs);
         cDc         = onePoleCoeff (C::dcBlockHz, fs);
         cEmph       = onePoleCoeff (C::emphasisHz, fs);
         cSmooth     = timeCoeff (0.02f, fs);
         cLevel      = timeCoeff (C::levelTrackMs * 1e-3f, fs);
+        cMeter      = timeCoeff (C::meterAverageMs * 1e-3f, fs);
         reset();
     }
 
@@ -167,12 +171,12 @@ public:
     void process (float* const* data, int numChannels, int numSamples)
     {
         const int nch = std::min (numChannels, channels);
-        const float toInternal = detail::dbToGain (Constants::dBFSToDBu);
-        const float toFS = 1.0f / toInternal;
+        const double toInternal = detail::dbToGain (Constants::dBFSToDBu);
+        const double toFS = 1.0f / toInternal;
 
-        const float tGain = detail::dbToGain (gainKnobToDb (params.gain));
-        const float tSc   = peakReductionToScGain (params.peakReduction);
-        const float tEmph = params.emphasis * 0.01f;
+        const double tGain = detail::dbToGain (gainKnobToDb (params.gain));
+        const double tSc   = peakReductionToScGain (params.peakReduction);
+        const double tEmph = params.emphasis * 0.01f;
         const bool link   = params.stereoLink && nch > 1;
 
         for (int i = 0; i < numSamples; ++i)
@@ -183,18 +187,18 @@ public:
 
             // 1) per channel: input transformer, then side-chain drive from the
             //    previous output of tube 1 (feedback), then light per channel.
-            float target[maxChannels] {};
-            float xin[maxChannels] {};
+            double target[maxChannels] {};
+            double xin[maxChannels] {};
             for (int c = 0; c < nch; ++c)
             {
                 auto& s = ch[size_t (c)];
-                xin[c] = inputTransformer (s, data[c][i] * toInternal);
+                xin[c] = inputTransformer (s, double (data[c][i]) * toInternal);
                 target[c] = conductanceTarget (s);
             }
 
             if (link)
             {
-                const float t = std::max (target[0], target[1]);
+                const double t = std::max (target[0], target[1]);
                 target[0] = target[1] = t;
                 updateCell (cell[0], t);
                 cell[1] = cell[0];
@@ -208,133 +212,151 @@ public:
             for (int c = 0; c < nch; ++c)
             {
                 auto& s = ch[size_t (c)];
-                const float G = cell[size_t (c)].fast + cell[size_t (c)].slow;
-                const float attenuated = xin[c] / (1.0f + G);          // LDR shunt divider
+                const double G = cell[size_t (c)].fast + cell[size_t (c)].slow;
+                const double attenuated = xin[c] / (1.0f + G);          // LDR shunt divider
+                // meter: the reduction as heard (input-power weighted), not a snapshot of the
+                // cell, whose conductance ripples within each cycle
+                s.meterIn  += (xin[c] * xin[c] - s.meterIn) * cMeter;
+                s.meterOut += (attenuated * attenuated - s.meterOut) * cMeter;
                 // tube 1 adds its harmonics; its level loss is restored so the gain reduction
                 // read by the meter (the cell) is the reduction heard at the output
-                const float v1raw = detail::tube (attenuated, Constants::tube1Sat, Constants::tube1Bias);
+                const double v1raw = detail::tube (attenuated, Constants::tube1Sat, Constants::tube1Bias);
                 s.t1Mean += (v1raw - s.t1Mean) * cDc;
                 s.t1LinMean += (attenuated - s.t1LinMean) * cDc;
-                const float nl = v1raw - s.t1Mean, ln = attenuated - s.t1LinMean;
+                const double nl = v1raw - s.t1Mean, ln = attenuated - s.t1LinMean;
                 s.t1PowNl += (nl * nl - s.t1PowNl) * cLevel;
                 s.t1PowLin += (ln * ln - s.t1PowLin) * cLevel;
-                const float v1 = s.t1PowNl > 1e-12f ? v1raw * std::sqrt (s.t1PowLin / s.t1PowNl) : v1raw;
+                const double v1 = s.t1PowNl > 1e-12f ? v1raw * std::sqrt (s.t1PowLin / s.t1PowNl) : v1raw;
                 s.lastTube1 = v1;
 
-                const float pre = v1 * smGain;
+                const double pre = v1 * smGain;
                 s.biasEnv += (std::abs (pre) / Constants::tube2Sat - s.biasEnv) * cBiasEnv;
-                const float bias = Constants::tube2Bias + Constants::tube2BiasShift * std::min (s.biasEnv, 1.0f);
-                const float v2 = detail::tube (pre, Constants::tube2Sat, bias);
+                const double bias = Constants::tube2Bias + Constants::tube2BiasShift * std::min (s.biasEnv, 1.0);
+                const double v2 = detail::tube (pre, Constants::tube2Sat, bias);
 
-                float y = outputTransformer (s, v2);
+                double y = outputTransformer (s, v2);
 
                 // the same linear filters without the non-linear parts: the level Gain asks for
                 s.linHf += (pre - s.linHf) * cOutHf;
                 s.linDc += (s.linHf - s.linDc) * cDc;
-                const float lin = s.linHf - s.linDc;
+                const double lin = s.linHf - s.linDc;
                 s.powLin += (lin * lin - s.powLin) * cLevel;
                 s.powOut += (y * y - s.powOut) * cLevel;
                 if (s.powOut > 1e-12f)
                     y *= std::sqrt (s.powLin / s.powOut);
-                data[c][i] = y * toFS;
+                data[c][i] = float (y * toFS);
             }
         }
 
-        float g = 0.0f;
-        for (int c = 0; c < nch; ++c) g = std::max (g, cell[size_t (c)].fast + cell[size_t (c)].slow);
-        lastGrDb = 20.0f * std::log10 (1.0f + g);
+        double g = 0.0, heard = 0.0;
+        for (int c = 0; c < nch; ++c)
+        {
+            const double gc = cell[size_t (c)].fast + cell[size_t (c)].slow;
+            g = std::max (g, gc);
+            const auto& s = ch[size_t (c)];
+            heard = std::max (heard, s.meterIn > 1e-10f && s.meterOut > 0.0f
+                                        ? 10.0f * std::log10 (s.meterIn / s.meterOut)
+                                        : 20.0f * std::log10 (1.0f + gc));
+        }
+        lastCellGrDb = float (20.0 * std::log10 (1.0 + g));
+        lastGrDb = float (heard);
     }
 
-    // Gain reduction shown by the meter (second photoresistor of the T4 cell).
+    // Gain reduction shown by the meter: what the cell takes off the signal, averaged
+    // over ~50 ms and weighted by the signal's power, i.e. the reduction that is heard.
     float getGainReductionDb() const { return lastGrDb; }
+    // The cell's instantaneous gain reduction (for timing plots).
+    float getCellGainReductionDb() const { return lastCellGrDb; }
 
 private:
     struct ChannelState
     {
-        float inLow = 0, outLow = 0, outHf = 0, dc = 0;
-        float lastTube1 = 0, emphLow = 0, biasEnv = 0;
-        float linHf = 0, linDc = 0, powLin = 0, powOut = 0;
-        float t1Mean = 0, t1LinMean = 0, t1PowNl = 0, t1PowLin = 0;
+        double inLow = 0, outLow = 0, outHf = 0, dc = 0;
+        double lastTube1 = 0, emphLow = 0, biasEnv = 0;
+        double linHf = 0, linDc = 0, powLin = 0, powOut = 0;
+        double t1Mean = 0, t1LinMean = 0, t1PowNl = 0, t1PowLin = 0;
+        double meterIn = 0, meterOut = 0;
     };
 
-    struct CellState { float fast = 0, slow = 0, memory = 0; };
+    struct CellState { double fast = 0, slow = 0, memory = 0; };
 
-    float inputTransformer (ChannelState& s, float x)
+    double inputTransformer (ChannelState& s, double x)
     {
         // Core saturation is driven by flux, which grows as frequency falls:
         // approximate it with the low band and saturate only that part.
         s.inLow += (x - s.inLow) * cInLow;
-        const float sat = Constants::inXfmrSat * std::tanh (s.inLow / Constants::inXfmrSat);
+        const double sat = Constants::inXfmrSat * std::tanh (s.inLow / Constants::inXfmrSat);
         return x + (sat - s.inLow);
     }
 
-    float outputTransformer (ChannelState& s, float x)
+    double outputTransformer (ChannelState& s, double x)
     {
         s.outLow += (x - s.outLow) * cOutLow;
-        const float sat = Constants::outXfmrSat * std::tanh (s.outLow / Constants::outXfmrSat);
-        float y = x + (sat - s.outLow);
+        const double sat = Constants::outXfmrSat * std::tanh (s.outLow / Constants::outXfmrSat);
+        double y = x + (sat - s.outLow);
         s.outHf += (y - s.outHf) * cOutHf;              // smooth top end
         s.dc += (s.outHf - s.dc) * cDc;                  // coupling capacitor
         return s.outHf - s.dc;
     }
 
-    float conductanceTarget (ChannelState& s)
+    double conductanceTarget (ChannelState& s)
     {
         if (smSc <= 0.0f) return 0.0f;
-        float sc = s.lastTube1;                          // feedback point
+        double sc = s.lastTube1;                          // feedback point
 
         s.emphLow += (sc - s.emphLow) * cEmph;           // R37: thin out the lows
         sc -= 0.85f * smEmph * s.emphLow;
 
         // side-chain amplifier (gain = Peak Reduction) with finite swing
-        float v = smSc * sc;
+        double v = smSc * sc;
         v = Constants::scAmpLimit * std::tanh (v / Constants::scAmpLimit);
 
         // EL panel brightness -> photoresistor conductance (normalised to the series R)
-        const float drive = std::abs (v) - Constants::elThreshold;
+        const double drive = std::abs (v) - Constants::elThreshold;
         if (drive <= 0.0f) return 0.0f;
-        const float e = params.limit ? Constants::limitExponent : Constants::lightExponent;
+        const double e = params.limit ? Constants::limitExponent : Constants::lightExponent;
         return std::exp (std::min (e * std::log (drive), logMaxConductance));
     }
 
-    void updateCell (CellState& c, float target)
+    void updateCell (CellState& c, double target)
     {
         using C = Constants;
-        const float fastT = C::fastShare * target;
-        const float slowT = (1.0f - C::fastShare) * target;
+        const double dark = C::darkConductance;
+        const double fastT = C::fastShare * target;
+        const double slowT = (1.0 - C::fastShare) * target;
 
         // A photoresistor's conductance rises multiplicatively (it cannot jump to
         // a far-away value just because the panel is very bright), so attack
         // runs in the log domain; recovery is an ordinary exponential decay.
         if (fastT > c.fast)
-            c.fast = std::max (c.fast, C::darkConductance) * std::pow (fastT / std::max (c.fast, C::darkConductance), cAttack);
+            c.fast = std::max (c.fast, dark) * std::pow (fastT / std::max (c.fast, dark), cAttack);
         else
             c.fast += (fastT - c.fast) * cFastRel;
 
         // programme dependence: the longer the cell has been lit, the slower
         // the second half of the release.
-        const float lit = std::min (1.0f, target / 10.0f);   // ~20 dB GR counts as fully lit
+        const double lit = std::min (1.0, target / 10.0);   // ~20 dB GR counts as fully lit
         c.memory += (lit - c.memory) * (lit > c.memory ? cMemUp : cMemDown);
 
         if (slowT > c.slow)
-            c.slow = std::max (c.slow, C::darkConductance) * std::pow (slowT / std::max (c.slow, C::darkConductance), cSlowCharge);
+            c.slow = std::max (c.slow, dark) * std::pow (slowT / std::max (c.slow, dark), cSlowCharge);
         else
         {
-            const float tau = C::slowReleaseMinS + (C::slowReleaseMaxS - C::slowReleaseMinS) * c.memory;
-            c.slow += (slowT - c.slow) * (1.0f / (tau * fs));
+            const double tau = C::slowReleaseMinS + (C::slowReleaseMaxS - C::slowReleaseMinS) * c.memory;
+            c.slow += (slowT - c.slow) * (1.0 / (tau * fs));
         }
     }
 
     Parameters params;
-    float fs = 48000.0f;
+    double fs = 48000.0;
     int channels = 2;
 
-    float cAttack = 0, cFastRel = 0, cSlowCharge = 0, cMemUp = 0, cMemDown = 0, cBiasEnv = 0;
-    float cInLow = 0, cOutLow = 0, cOutHf = 0, cDc = 0, cEmph = 0, cSmooth = 0, cLevel = 0;
+    double cAttack = 0, cFastRel = 0, cSlowCharge = 0, cMemUp = 0, cMemDown = 0, cBiasEnv = 0;
+    double cInLow = 0, cOutLow = 0, cOutHf = 0, cDc = 0, cEmph = 0, cSmooth = 0, cLevel = 0, cMeter = 0;
     // conductance G with 20*log10(1 + G) == maxGrDb
-    const float logMaxConductance = std::log (std::pow (10.0f, Constants::maxGrDb / 20.0f) - 1.0f);
-    float smGain = 1, smSc = 0, smEmph = 0;
-    float lastGrDb = 0;
+    const double logMaxConductance = std::log (std::pow (10.0, double (Constants::maxGrDb) / 20.0) - 1.0);
+    double smGain = 1, smSc = 0, smEmph = 0;
+    float lastGrDb = 0, lastCellGrDb = 0;
 
     std::array<ChannelState, maxChannels> ch {};
     std::array<CellState, maxChannels> cell {};

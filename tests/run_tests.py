@@ -4,8 +4,8 @@ unit and draws plots.
 Usage: python3 tests/run_tests.py <measurement dir>
 
 Targets (see docs/MODEL.md for sources):
-  - attack 10 ms                       to 0.1 %      (SOS 2016: ~10 ms)
-  - first half of release 60 ms        to 0.1 %      (SOS 2016: ~60 ms)
+  - attack 10 ms                       to 0.1 %      (SOS 2016: ~10 ms)       [whole plug-in: processor_test]
+  - first half of release 60 ms        to 0.1 %      (SOS 2016: ~60 ms)       [whole plug-in: processor_test]
   - full release 1..15 s, slower after long GR      (SOS 2016)
   - COMPRESS 3:1, soft knee            to 0.1 %      (MusicRadar 2013: 3:1; SOS 2016: 3-4:1)
   - LIMIT "to all intents and purposes" inf:1: output rises < 0.1 dB per 10 dB in (SOS 2016)
@@ -130,7 +130,8 @@ print("\n== precise figures: error must be within 0.1 % ==")
 for r in rows("precise.csv"):
     exp_, meas = float(r["expected"]), float(r["measured"])
     err = 100 * (meas - exp_) / exp_
-    check(f"{r['item']} [{r['condition']}] {meas:.4f} vs {exp_:.4f}, error %", err, -0.1, 0.1, " %")
+    tol = 0.5 if r["item"].startswith("core_") else 0.1   # core alone: see tests/processor_test.cpp
+    check(f"{r['item']} [{r['condition']}] {meas:.4f} vs {exp_:.4f}, error %", err, -tol, tol, " %")
 
 # ---------------------------------------------------------------- colour
 print("\n== colour (harmonics) ==")

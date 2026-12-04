@@ -75,7 +75,9 @@ void Pulse2AProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 
     oversampling = std::make_unique<juce::dsp::Oversampling<float>> (
         (size_t) numChannels, oversamplingFactorLog2,
-        juce::dsp::Oversampling<float>::filterHalfBandPolyphaseIIR, true, false);
+        juce::dsp::Oversampling<float>::filterHalfBandPolyphaseIIR, true,
+        true);   // integer latency: a fractional delay makes the reported latency exact, so
+                 // the DAW's compensation leaves no sub-sample timing offset at any rate
     oversampling->initProcessing ((size_t) maxBlock);
 
     leveler.prepare (sampleRate * double (1 << oversamplingFactorLog2), numChannels);

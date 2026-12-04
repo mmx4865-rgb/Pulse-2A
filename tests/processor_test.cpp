@@ -37,6 +37,92 @@ static void setParam (Pulse2AProcessor& p, const char* id, float normalised)
     p.apvts.getParameter (id)->setValueNotifyingHost (normalised);
 }
 
+// ---------------------------------------------------------------------------
+// Attack and release as heard through the whole plug-in (oversampling included),
+// at a host sample rate, with the reported latency compensated as a DAW does.
+// The output with Peak Reduction 75 is compared with Peak Reduction 0, each as
+// the energy over exactly two periods of the 1 kHz tone, then averaged over a
+// half period (the cell moves in half-cycle steps).
+struct Seg { double dbfs, secs; };
+
+static std::vector<double> renderThrough (double rate, float pr, const std::vector<Seg>& segs)
+{
+    Pulse2AProcessor p;
+    p.setPlayConfigDetails (2, 2, rate, 512);
+    setParam (p, "peakReduction", pr / 100.0f);
+    setParam (p, "gain", 0.5f);
+    p.prepareToPlay (rate, 512);
+    const int L = p.getLatencySamples();
+    std::vector<double> in, out;
+    double ph = 0;
+    for (auto& sg : segs)
+        for (int i = 0, n = int (sg.secs * rate); i < n; ++i)
+        {
+            in.push_back (std::pow (10.0, sg.dbfs / 20.0) * std::sqrt (2.0) * std::sin (ph));
+            ph += 2 * MathConstants<double>::pi * 1000.0 / rate;
+        }
+    in.resize (in.size() + size_t (L), 0.0);
+    AudioBuffer<float> b (2, 512); MidiBuffer midi;
+    for (size_t done = 0; done < in.size(); done += 512)
+    {
+        const int m = (int) std::min<size_t> (512, in.size() - done);
+        b.setSize (2, m, false, false, true);
+        for (int i = 0; i < m; ++i) b.setSample (0, i, (float) in[done + size_t (i)]), b.setSample (1, i, (float) in[done + size_t (i)]);
+        p.processBlock (b, midi);
+        for (int i = 0; i < m; ++i) out.push_back (b.getSample (0, i));
+    }
+    return std::vector<double> (out.begin() + L, out.end());   // latency compensation
+}
+
+static std::vector<std::pair<double, double>> heardGr (double rate, const std::vector<Seg>& segs)
+{
+    const auto a = renderThrough (rate, 0, segs), b = renderThrough (rate, 75, segs);
+    const size_t n = std::min (a.size(), b.size());
+    std::vector<double> ca (n + 1, 0.0), cb (n + 1, 0.0);
+    for (size_t i = 0; i < n; ++i) { ca[i + 1] = ca[i] + a[i] * a[i]; cb[i + 1] = cb[i] + b[i] * b[i]; }
+    auto span = [] (const std::vector<double>& c, double x0, double x1) {
+        auto at = [&c] (double x) { const size_t i = size_t (x); const double f = x - double (i); return c[i] + f * (c[i + 1] - c[i]); };
+        return at (x1) - at (x0);
+    };
+    const double period = rate / 1000.0;
+    std::vector<double> gr;
+    const size_t first = size_t (period) + 1;
+    for (size_t i = first; double (i) + period + 1 < double (n); ++i)
+        gr.push_back (10 * std::log10 (span (ca, double (i) - period, double (i) + period) / span (cb, double (i) - period, double (i) + period)));
+    std::vector<double> cg (gr.size() + 1, 0.0);
+    for (size_t i = 0; i < gr.size(); ++i) cg[i + 1] = cg[i] + gr[i];
+    const double q = period / 4;
+    std::vector<std::pair<double, double>> g;
+    for (size_t i = size_t (q) + 1; double (i) + q + 1 < double (gr.size()); ++i)
+        g.push_back ({ double (i + first) / rate, span (cg, double (i) - q + 0.5, double (i) + q + 0.5) / (2 * q) });
+    return g;
+}
+
+static double crossingTime (const std::vector<std::pair<double, double>>& v, double t0, double level, bool rising)
+{
+    for (size_t i = 1; i < v.size(); ++i)
+    {
+        if (v[i - 1].first < t0) continue;
+        const bool c = rising ? (v[i].second >= level && v[i - 1].second < level) : (v[i].second <= level && v[i - 1].second > level);
+        if (c) return v[i - 1].first + (level - v[i - 1].second) / (v[i].second - v[i - 1].second) * (v[i].first - v[i - 1].first) - t0;
+    }
+    return std::nan ("");
+}
+
+static double heardAttackMs (double rate)
+{
+    const auto g = heardGr (rate, { { -40, 1.0 }, { -10, 1.0 } });
+    double fin = 0; for (auto& x : g) if (x.first <= 1.995) fin = x.second;
+    return 1000 * crossingTime (g, 1.0, 0.63 * fin, true);
+}
+
+static double heardReleaseHalfMs (double rate)
+{
+    const auto g = heardGr (rate, { { -40, 0.5 }, { -10, 0.3 }, { -40, 0.5 } });
+    double peak = 0; for (auto& x : g) if (x.first < 0.8) peak = x.second;
+    return 1000 * crossingTime (g, 0.8, 0.5 * peak, false);
+}
+
 static void snapshots (const File& dir)
 {
     Pulse2AProcessor p;
@@ -64,6 +150,12 @@ int main (int argc, char** argv)
 {
     ScopedJuceInitialiser_GUI gui;
     if (argc > 2 && String (argv[1]) == "--snapshots") { snapshots (File (argv[2])); return failures ? 1 : 0; }
+    if (argc > 2 && String (argv[1]) == "--timing")   // quick check used while tuning
+    {
+        const double rate = String (argv[2]).getDoubleValue();
+        std::printf ("%.6f %.6f\n", heardAttackMs (rate), heardReleaseHalfMs (rate));
+        return 0;
+    }
     std::setvbuf (stdout, nullptr, _IONBF, 0);
     std::puts ("== processor (direct calls)");
 
@@ -161,6 +253,14 @@ int main (int argc, char** argv)
         for (size_t i = 300 * 128; i < out.size(); ++i) err = jmax (err, std::abs (out[i] - in[i - (size_t) L]));
         expect (err < 1e-6f, "bypassed output == input delayed by latency " + String (L) + " (error " + String (err) + ")");
         expect (maxStep < 0.05f, "no click when bypass engages (largest sample step " + String (maxStep, 4) + ")");
+    }
+
+    std::puts ("\n== attack and release heard through the plug-in (0.1 % of 10 ms / 60 ms)");
+    for (double rate : { 44100.0, 48000.0, 88200.0, 96000.0, 192000.0 })
+    {
+        const double a = heardAttackMs (rate), r = heardReleaseHalfMs (rate);
+        expect (std::abs (a - 10.0) <= 0.01, String (rate / 1000.0, 1) + " kHz: attack " + String (a, 4) + " ms (error " + String (100 * (a - 10.0) / 10.0, 3) + " %)");
+        expect (std::abs (r - 60.0) <= 0.06, String (rate / 1000.0, 1) + " kHz: first half of release " + String (r, 4) + " ms (error " + String (100 * (r - 60.0) / 60.0, 3) + " %)");
     }
 
     std::printf ("\n%s: %d failure(s)\n", failures ? "FAILED" : "OK", failures);
